@@ -117,14 +117,31 @@ jobs:
 
       - name: 打包
         run: |
+          set -uo pipefail
           cp scripts/config/buildozer.spec .
-          yes | buildozer android debug 2>&1 | tail -60
+          # 日志落文件再 tail。直接 `buildozer ... | tail` 会把 buildozer 的退出码
+          # 换成 tail 的 0，失败也显示成功——第一次跑就踩了这个坑。
+          if ! buildozer android debug > buildozer.log 2>&1; then
+            echo "buildozer 失败，日志尾部："
+            tail -80 buildozer.log
+            # 顺手把关键几行挂成错误注解，方便在外面定位问题
+            echo "::error title=buildozer failed::$(tail -8 buildozer.log | tr '\n' ' ')"
+            exit 1
+          fi
+          tail -30 buildozer.log
 
       - name: 打上版本号
         run: |
+          set -uo pipefail
           version=$(python scripts/get_version.py)
-          ls -1 bin/*.apk
-          for apk in bin/*.apk; do
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "bin/ 下没有 apk，构建并未真正产出"
+            ls -la bin 2>/dev/null || true
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
             case "$apk" in
               *arm64*) arch=arm64-v8a ;;
               *)       arch=$(basename "$apk" .apk) ;;

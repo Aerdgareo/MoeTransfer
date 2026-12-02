@@ -139,7 +139,8 @@ android.ndk_api = 21
 # agreements. This is intended for automation only. If set to False,
 # the default, you will be shown the license when first running
 # buildozer.
-# android.accept_sdk_license = False
+# CI 里没有交互终端，必须预先接受 SDK 许可；本地构建也省一次手动 yes
+android.accept_sdk_license = True
 
 # (str) Android entry point, default is ok for Kivy-based app
 #android.entrypoint = org.kivy.android.PythonActivity
@@ -339,9 +340,11 @@ android.allow_backup = True
 # (str) The directory in which python-for-android should look for your own build recipes (if any)
 #p4a.local_recipes =
 
-# 强制使用本地 python-for-android，跳过官方仓库校验
-p4a.local_recipes = /home/codeworker/MoeTransfer/.buildozer/android/platform/python-for-android
-p4a.source_dir = /home/codeworker/MoeTransfer/.buildozer/android/platform/python-for-android
+# 这两项原来是原作者机器上的绝对路径（/home/codeworker/...），换台机器必然失败，
+# 而且 source_dir 指向 .buildozer 里 p4a 自己的克隆目录属于循环依赖。
+# 留空让 buildozer 自己拉 python-for-android。
+# p4a.local_recipes =
+# p4a.source_dir =
 # 下载镜像切换国内镜像
 pip_index_url = https://pypi.tuna.tsinghua.edu.cn/simple
 pypi_mirror = https://pypi.tuna.tsinghua.edu.cn/simple

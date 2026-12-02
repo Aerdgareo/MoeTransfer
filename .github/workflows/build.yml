@@ -162,6 +162,11 @@ jobs:
             exit 1
           fi
           test -f "$sdk/platforms/android-33/android.jar"
+          # buildozer 只认旧版布局 $sdk/tools/bin/sdkmanager；做一条目录软链接
+          # 指向 cmdline-tools/latest，两套路径都通。链目录而不是链文件，
+          # 启动器靠 ../lib 找 jar 时才不会断。
+          ln -s "$sdk/cmdline-tools/latest" "$sdk/tools"
+          test -x "$sdk/tools/bin/sdkmanager"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
 
       - name: 编译 pywebview 桥

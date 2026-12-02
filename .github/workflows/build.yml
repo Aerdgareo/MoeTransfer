@@ -213,9 +213,11 @@ jobs:
           if ! buildozer android debug > "$log" 2>&1; then
             echo "buildozer 失败，日志尾部："
             clean < "$log" | tail -60
-            # buildozer 失败时先打印页脚，再吐一大段环境变量，日志末尾全是噪音。
-            # 以页脚行为锚点，取它前面的 20 行才是真正的报错。
-            mark=$(grep -n 'Buildozer failed to execute the last command' "$log" | head -1 | cut -d: -f1)
+            # buildozer 失败输出的顺序是：真正的报错 → 几十行环境变量转储 → 页脚。
+            # 转储的特征是连续的 "#     NAME = '...'"，用 awk 找到第一段 ≥10 行的
+            # 这种连续行，取它前面的 20 行才是报错本体。
+            dump=$(awk '/^# +[A-Za-z_][A-Za-z0-9_]* = /{ if(c==0)s=NR; c++; if(c==10 && !found){print s; found=1}; next } { c=0 }' "$log")
+            mark=${dump:-$(grep -n 'Buildozer failed to execute the last command' "$log" | head -1 | cut -d: -f1)}
             [ -n "$mark" ] || mark=$(wc -l < "$log")
             start=$(( mark > 20 ? mark - 20 : 1 ))
             body=$(clean < "$log" | sed -n "${start},$((mark - 1))p" \

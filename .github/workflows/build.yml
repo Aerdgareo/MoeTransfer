@@ -112,16 +112,37 @@ jobs:
           pip install buildozer cython==0.29.36
 
       - name: 准备 Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-33'
-          log-accepted-android-sdk-licenses: false
+        # 不用 android-actions/setup-android：实测在当前 runner 上 2 秒即失败且
+        # 不留任何注解，无法排查。手动装只多十来行，每一步都看得见。
+        run: |
+          set -euo pipefail
+          # 读不到 job 日志，失败时靠 ERR 陷阱把出错的那行命令挂成注解
+          trap 'echo "::error title=SDK setup failed::${BASH_COMMAND} (line $LINENO)"' ERR
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl -fsSL --retry 5 \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
+            -o /tmp/cmdline-tools.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses > /dev/null
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "platforms;android-33" > /dev/null
+          test -f "$sdk/platforms/android-33/android.jar"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
 
       - name: 编译 pywebview 桥
         # buildozer.spec 要 lib/pywebview-android.jar。它是 pywebview 的 Gradle
         # 工程产物，上游不提交二进制；7 个源码文件零依赖，用 javac 对着
         # android.jar 编就够，不值得拉一整套 AGP。
-        run: bash scripts/build_android_bridge.sh
+        run: |
+          set -uo pipefail
+          if ! bash scripts/build_android_bridge.sh > bridge.log 2>&1; then
+            cat bridge.log
+            echo "::error title=bridge failed::$(tail -8 bridge.log | tr '\n' ' ')"
+            exit 1
+          fi
+          cat bridge.log
+          test -f lib/pywebview-android.jar
 
       - name: 缓存 buildozer 工作目录
         uses: actions/cache@v4

@@ -116,6 +116,16 @@ jobs:
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/android-sdk"
+          log="$RUNNER_TEMP/sdkmanager.log"
+          : > "$log"
+          # 任何一条命令失败都把「哪条」和「sdkmanager 说了什么」挂成注解，
+          # 否则只能看到一个 exit code 1，什么都查不了
+          trap 'tail -25 "$log" || true
+                 echo "::error title=SDK step failed::${BASH_COMMAND} => $(tail -4 "$log" | tr "\n" " ")"' ERR
+          # 用 apt 装的那个 JDK，不依赖 runner 镜像预设的 JAVA_HOME 指向哪里
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version 2>&1 | head -1
           mkdir -p "$sdk/cmdline-tools" "$sdk/licenses"
           # 把许可哈希直接落文件。这就是 sdkmanager --licenses 接受后写下的形式，
           # 省掉交互步骤；交互那一步在非终端下最容易出错。
@@ -144,8 +154,8 @@ jobs:
           mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
 
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
-          log="$RUNNER_TEMP/sdkmanager.log"
-          "$sdkmanager" --sdk_root="$sdk" --version | tee "$log"
+          # 探活只做参考，不让它决定成败
+          "$sdkmanager" --sdk_root="$sdk" --version >> "$log" 2>&1 || echo "(--version 返回非 0，继续)"
           if ! "$sdkmanager" --sdk_root="$sdk" "platforms;android-33" >> "$log" 2>&1; then
             tail -40 "$log"
             echo "::error title=sdkmanager failed::$(tail -6 "$log" | tr '\n' ' ')"

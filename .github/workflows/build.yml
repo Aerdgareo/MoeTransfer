@@ -214,16 +214,18 @@ jobs:
             echo "buildozer 失败，日志尾部："
             clean < "$log" | tail -60
             # buildozer 失败输出的顺序是：真正的报错 → 几十行环境变量转储 → 页脚。
-            # 转储的特征是连续的 "#     NAME = '...'"，用 awk 找到第一段 ≥10 行的
-            # 这种连续行，取它前面的 20 行才是报错本体。
-            dump=$(awk '/^# +[A-Za-z_][A-Za-z0-9_]* = /{ if(c==0)s=NR; c++; if(c==10 && !found){print s; found=1}; next } { c=0 }' "$log")
-            mark=${dump:-$(grep -n 'Buildozer failed to execute the last command' "$log" | head -1 | cut -d: -f1)}
-            [ -n "$mark" ] || mark=$(wc -l < "$log")
+            # 原始日志每行开头带 ANSI 颜色码，必须先剥掉再匹配，否则什么都没抓到。
+            cleanlog="$log.clean"
+            clean < "$log" > "$cleanlog"
+            # 转储的特征是连续的 "#     NAME = '...'"，找第一段 ≥10 行的这种连续行
+            dump=$(awk '/^# +[A-Za-z_][A-Za-z0-9_]* = /{ if(c==0)s=NR; c++; if(c==10 && !found){print s; found=1}; next } { c=0 }' "$cleanlog")
+            mark=${dump:-$(grep -n 'Buildozer failed to execute the last command' "$cleanlog" | head -1 | cut -d: -f1)}
+            [ -n "$mark" ] || mark=$(wc -l < "$cleanlog")
             start=$(( mark > 20 ? mark - 20 : 1 ))
-            body=$(clean < "$log" | sed -n "${start},$((mark - 1))p" \
+            body=$(sed -n "${start},$((mark - 1))p" "$cleanlog" \
               | grep -v -E '^[# ]*$' \
               | cut -c1-220 | tr '\n' ' ' | cut -c1-3600) || true
-            hint=$(clean < "$log" | sed -n "1,$((mark - 1))p" \
+            hint=$(sed -n "1,$((mark - 1))p" "$cleanlog" \
               | grep -i -E 'error|exception|traceback|not found|no such|invalid|failed to|does not exist|cannot|unable' \
               | tail -6 | cut -c1-200 | tr '\n' ' ' | cut -c1-1500) || true
             echo "::error title=buildozer failed（日志末尾）::${body:-<空>}"

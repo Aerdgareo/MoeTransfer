@@ -214,7 +214,7 @@ function renderNotes() {
         const title = note.title || note.content.split('\n')[0].slice(0, 40) || '无标题';
         return `
         <li class="item" data-id="${escapeHtml(note.id)}">
-            <div class="item-main">
+            <div class="item-main" data-open="${escapeHtml(note.id)}">
                 <p class="item-title">${escapeHtml(title)}</p>
                 ${note.title ? `<p class="item-body">${escapeHtml(note.content.slice(0, 200))}</p>` : ''}
                 ${(note.images || []).length ? `<div class="thumb-row">${note.images.map((fid) => `
@@ -237,6 +237,33 @@ async function loadNotes() {
     const data = await api('/api/notes');
     state.notes = data.notes || [];
     renderNotes();
+}
+
+function openNoteView(noteId) {
+    const note = state.notes.find((n) => n.id === noteId);
+    if (!note) return;
+    const title = note.title || note.content.split('\n')[0].slice(0, 40) || '无标题';
+    $('#note-view-title').textContent = title;
+    $('#note-view-meta').textContent = [
+        formatTime(note.updated_at),
+        note.peer ? `来自 ${note.peer}` : '',
+        note.content ? `${note.content.length} 字` : '',
+    ].filter(Boolean).join(' · ');
+    $('#note-view-body').textContent = note.content || '（没有正文）';
+
+    const images = note.images || [];
+    const box = $('#note-view-images');
+    box.hidden = images.length === 0;
+    box.innerHTML = images.map((fid) => `
+        <img class="thumb-view" src="${imageUrl(fid)}" alt="" loading="lazy">`).join('');
+
+    $('#btn-note-view-send').dataset.id = noteId;
+    $('#btn-note-view-edit').dataset.id = noteId;
+    $('#modal-note').hidden = false;
+}
+
+function closeNoteView() {
+    $('#modal-note').hidden = true;
 }
 
 function resetEditor() {
@@ -566,8 +593,32 @@ function bindEvents() {
 
     $('#note-list').addEventListener('click', (event) => {
         const btn = event.target.closest('button[data-act]');
-        if (!btn) return;
-        onNoteAction(btn.closest('li').dataset.id, btn.dataset.act);
+        if (btn) {
+            onNoteAction(btn.closest('li').dataset.id, btn.dataset.act);
+            return;
+        }
+        // 点正文区域看全文；点图片交给放大逻辑，不重复弹窗
+        if (event.target.classList.contains('thumb-view')) return;
+        const open = event.target.closest('[data-open]');
+        if (open) openNoteView(open.dataset.open);
+    });
+
+    $('#btn-note-view-close').addEventListener('click', closeNoteView);
+    $('#modal-note').addEventListener('click', (event) => {
+        if (event.target.id === 'modal-note') closeNoteView();
+    });
+    $('#btn-note-view-edit').addEventListener('click', (event) => {
+        const id = event.currentTarget.dataset.id;
+        closeNoteView();
+        onNoteAction(id, 'edit');
+    });
+    $('#btn-note-view-send').addEventListener('click', async (event) => {
+        try {
+            await send({ note_id: event.currentTarget.dataset.id }, '笔记');
+            closeNoteView();
+        } catch (err) {
+            toast(err.message, 'error');
+        }
     });
 
     $('#file-list').addEventListener('click', (event) => {
@@ -654,4 +705,5 @@ bindEvents();
 boot().then(() => {
     // 支持 #settings 直达设置，排查问题时省一次点击
     if (location.hash === '#settings') openSettings();
+    if (location.hash.startsWith('#note=')) openNoteView(location.hash.slice(6));
 });

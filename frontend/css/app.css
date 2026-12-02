@@ -398,3 +398,24 @@ body {
     margin-top: 6px;
     flex-wrap: wrap;
 }
+
+.modal-wide { max-width: 560px; }
+
+.note-view-body {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.7;
+    max-height: 46vh;
+    overflow-y: auto;
+    font-size: 14px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+}
+
+.note-view-body:empty { display: none; }
+
+/* 列表项正文区域可点，暗示能展开看全文 */
+.item-main[data-open] { cursor: pointer; }
+.item-main[data-open]:hover .item-title { color: var(--accent); }

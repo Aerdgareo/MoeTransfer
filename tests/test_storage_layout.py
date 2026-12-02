@@ -29,6 +29,8 @@ def main() -> None:
         'app.apk': '程序',
         'weird.xyz': '其他',
         'noext': '其他',
+        '电影.rmvb': '视频',
+        '录像.mpg': '视频',
     }
     for name, expected in cases.items():
         actual = storage.category_for(name)
@@ -45,6 +47,14 @@ def main() -> None:
     third = storage.unique_target(workdir, '截图.png')
     assert third.name == '截图 (2).png', third.name
     print('PASS 同名文件自动追加序号，不覆盖已有文件')
+
+    # 2.5 目录结构一次建好，用户打开就能看到全部类别
+    layout_root = Path(tempfile.mkdtemp(prefix='layout_')) / 'MoeTransfer'
+    storage.ensure_layout(layout_root)
+    created = sorted(p.name for p in layout_root.iterdir() if p.is_dir())
+    assert created == sorted(storage.all_categories()), created
+    assert '视频' in created and len(created) == 7, created
+    print(f'PASS 启动即建好 {len(created)} 个分类子目录（含「视频」）')
 
     # 3. 路径解析：三种取值
     data_root = Path(tempfile.mkdtemp(prefix='data_root_'))

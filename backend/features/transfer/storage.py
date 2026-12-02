@@ -36,7 +36,9 @@ PRIVATE_MARK = ':private:'
 CATEGORY_RULES: List[Tuple[str, set]] = [
     ('图片', {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif',
               '.svg', '.tif', '.tiff', '.raw', '.avif'}),
-    ('视频', {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.3gp', '.flv', '.ts', '.wmv'}),
+    ('视频', {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.3gp', '.3gpp', '.flv',
+              '.ts', '.wmv', '.rmvb', '.rm', '.mpg', '.mpeg', '.m2ts', '.mts', '.vob',
+              '.asf', '.f4v', '.ogv'}),
     ('音频', {'.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.amr', '.opus', '.wma'}),
     ('文档', {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md',
               '.csv', '.epub', '.rtf', '.odt', '.ods', '.json', '.xml', '.log'}),
@@ -58,6 +60,24 @@ def category_for(filename: str) -> str:
         if suffix in extensions:
             return name
     return OTHER_CATEGORY
+
+
+def all_categories() -> List[str]:
+    """全部类别名，含兜底的「其他」"""
+    return [name for name, _ in CATEGORY_RULES] + [OTHER_CATEGORY]
+
+
+def ensure_layout(save_root: Path) -> Path:
+    """把收件目录和全部子目录一次建好。
+
+    子目录按需创建会导致用户打开目录时看不到「视频」之类的空文件夹，误以为
+    分类没做。启动时就摆好结构，用户一眼能看明白文件会被放到哪。
+    """
+    root = Path(save_root)
+    root.mkdir(parents=True, exist_ok=True)
+    for name in all_categories():
+        (root / name).mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def private_root(data_root: Path) -> Path:
@@ -161,5 +181,5 @@ def describe(save_root_setting: str, data_root: Path) -> Dict[str, str]:
         'kind': kind_of(save_root_setting),
         'default': str(default_root(data_root)),
         'private': str(private_root(data_root)),
-        'categories': [name for name, _ in CATEGORY_RULES] + [OTHER_CATEGORY],
+        'categories': all_categories(),
     }

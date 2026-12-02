@@ -127,8 +127,16 @@ def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
         backend_logger.info(f'服务地址 http://{local_ip()}:{server.port}/')
 
         from backend.features.transfer import storage
-        save_root = store.save_root()
-        backend_logger.info(f'收件目录: {save_root}（{storage.kind_of(store.get_setting("save_root"))}）')
+        try:
+            # 把收件目录和分类子目录一次建好，用户打开时能直接看到结构
+            save_root = storage.ensure_layout(store.save_root())
+            backend_logger.info(
+                f'收件目录: {save_root}（{storage.kind_of(store.get_setting("save_root"))}）'
+            )
+        except OSError as exc:
+            backend_logger.warning(f'收件目录不可用（{exc}），将使用应用私有目录')
+            store.set_setting('save_root', storage.PRIVATE_MARK)
+            backend_logger.info(f'收件目录: {storage.ensure_layout(store.save_root())}')
 
         # 桌面端需要放行端口，否则同一 WiFi 下的手机连不进来
         if not is_mobile_platform():

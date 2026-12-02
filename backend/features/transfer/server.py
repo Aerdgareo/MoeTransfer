@@ -243,6 +243,12 @@ class _Handler(BaseHTTPRequestHandler):
                     except OSError as exc:
                         self._error(400, f'这个位置不可写：{exc}')
                         return
+                # 先确认目录建得出来再落库，避免存下一个用不了的位置
+                try:
+                    storage.ensure_layout(storage.resolve(raw, self.store.root))
+                except OSError as exc:
+                    self._error(400, f'这个位置不可用：{exc}')
+                    return
                 self.store.set_setting('save_root', raw)
             setting = self.store.get_setting('save_root')
             self._json({

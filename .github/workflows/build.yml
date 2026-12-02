@@ -213,12 +213,18 @@ jobs:
           if ! buildozer android debug > "$log" 2>&1; then
             echo "buildozer 失败，日志尾部："
             clean < "$log" | tail -60
-            # 尾部几行通常只是 buildozer 的通用失败页脚，真正的报错在上面。
-            # 按关键字把可疑行挑出来挂成注解，否则在外面只能看到"exit 1"。
+            # buildozer 失败时固定打印七八行页脚，tail 出来全是它。先把页脚
+            # 和空行滤掉，再把真正的末尾带出来挂注解；另附一份按关键字挑的。
+            body=$(clean < "$log" \
+              | grep -v -E 'Buildozer failed to execute|error might be hidden|read the full log|raising an issue|bug report|Error code:|AGENT_TOOLSDIRECTORY|hostedtoolcache' \
+              | grep -v -E '^[# ]*$' \
+              | tail -16 | cut -c1-200 | tr '\n' ' ' | cut -c1-3600) || true
             hint=$(clean < "$log" \
               | grep -i -E 'error|exception|traceback|not found|no such|invalid|failed to|does not exist|cannot|unable' \
-              | tail -10 | tr '\n' ' ' | cut -c1-3500)
-            echo "::error title=buildozer failed::${hint:-<没有匹配到关键字，见步骤日志尾部>}"
+              | grep -v -E 'Buildozer failed to execute|error might be hidden|read the full log|raising an issue|bug report|Error code:' \
+              | tail -6 | cut -c1-200 | tr '\n' ' ' | cut -c1-1500) || true
+            echo "::error title=buildozer failed（日志末尾）::${body:-<空>}"
+            [ -n "$hint" ] && echo "::error title=buildozer failed（关键字行）::${hint}"
             exit 1
           fi
           tail -30 buildozer.log

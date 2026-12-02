@@ -287,3 +287,5 @@ jobs:
         with:
           files: release/*
           generate_release_notes: true
+          # 不追加：同一 tag 反复发布时，默认行为会把说明一行行叠上去
+          append_body: false

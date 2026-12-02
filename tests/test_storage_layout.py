@@ -61,6 +61,23 @@ def main() -> None:
     assert storage.kind_of('D:/somewhere') == 'custom'
     print('PASS 隐私位置与自定义位置解析正确')
 
+    # 3.5 文件名的保真度：原样保留，只处理非法字符与重名
+    name_cases = [
+        ('会议记录 2026-12-02 最终版.pdf', '会议记录 2026-12-02 最终版.pdf'),
+        ('a<b>c:d?.txt', 'a_b_c_d_.txt'),          # Windows 不允许的字符
+        ('../../etc/passwd', '.._.._etc_passwd'),   # 斜杠被替换，穿不出目录
+        ('.env', '.env'),                            # 隐藏文件不能被改名
+        ('.config.json', '.config.json'),
+        ('no-ext', 'no-ext'),
+        ('  前后空格.txt  ', '前后空格.txt'),   # 首尾空格去掉，中间的原样保留
+    ]
+    for given, expected in name_cases:
+        got = storage.unique_target(workdir, given).name
+        assert got == expected, f'{given!r} 期望 {expected!r}，实际 {got!r}'
+    long_name = '超' * 200 + '.txt'
+    assert len(storage.unique_target(workdir, long_name).name) <= 110
+    print(f'PASS 文件名保真：中文/空格/非法字符/路径穿越/超长 {len(name_cases) + 1} 种输入处理正确')
+
     # 4. 真实写入：落进「根目录/类别/」
     store = TransferStore(data_root)
     custom = Path(tempfile.mkdtemp(prefix='custom_root_'))

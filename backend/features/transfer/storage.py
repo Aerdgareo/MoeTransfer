@@ -112,25 +112,36 @@ def unique_target(directory: Path, filename: str) -> Path:
     """同名文件不覆盖，追加 (1)(2)…
 
     跨设备收文件时重名很常见（都叫「截图.png」），覆盖掉就是数据丢失。
+
+    文件名的处理原则是**尽量保真**：只动真会出问题的地方——
+
+        Windows 不允许的字符             换成下划线，否则建不出文件
+        结尾的点和空格                  Windows 会静默截掉，不如自己先处理
+        . 和 ..                        这两个不是文件名
+        超长                           截断主名，保留扩展名
+
+    前导点保留，否则 .env、.gitignore 这类隐藏文件会被改名。
     """
-    safe = _INVALID.sub('_', (filename or '').strip()) or 'unnamed'
-    safe = safe.replace('\x00', '').strip(' .')
-    if not safe:
+    safe = _INVALID.sub('_', (filename or '').strip())
+    safe = ''.join(c for c in safe if c.isprintable()).strip()
+    safe = safe.rstrip('. ')
+    if safe in ('', '.', '..'):
         safe = 'unnamed'
-    # 保留扩展名，整体不超过 120 字符
-    stem, dot, ext = safe.rpartition('.')
-    if not dot or len(ext) > 12:
-        stem, ext = safe, ''
+
+    # 扩展名：最后一个点，且不能在开头（.env 是隐藏文件，不是扩展名）
+    index = safe.rfind('.')
+    if index > 0 and 0 < len(safe) - index - 1 <= 12:
+        stem, ext = safe[:index], safe[index:]
     else:
-        ext = '.' + ext
+        stem, ext = safe, ''
     stem = stem[:100] or 'unnamed'
 
     candidate = directory / (stem + ext)
-    index = 1
+    counter = 1
     while candidate.exists():
-        candidate = directory / f'{stem} ({index}){ext}'
-        index += 1
-        if index > 9999:
+        candidate = directory / f'{stem} ({counter}){ext}'
+        counter += 1
+        if counter > 9999:
             break
     return candidate
 

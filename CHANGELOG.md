@@ -30,9 +30,21 @@ MoeTransfer 的第一个版本。
 
 **关于与更新**：设置面板底部显示版本号、作者主页、项目主页，以及「检查更新」按钮。更新检查打 GitHub 的 `releases/latest`，比版本号判断有没有新版，有就给下载链接。网络不通、被限流、还没发过版本都翻译成人话，不弹红框。链接一律走系统浏览器，且只允许 GitHub 域名——这个接口能拉起浏览器，白名单外的直接拒绝。
 
-**CI 实测结果**：Windows 1 分 03 秒、Linux 1 分 15 秒通过，产物自动挂到 Release（exe 23MB、Linux 包 55MB）。安卓失败——`buildozer` 报找不到 `lib/pywebview-android.jar`，那是 pywebview 的 Gradle 工程产物，上游不提交二进制，本仓库也没有。安卓 job 暂时标 `continue-on-error`，不参与发布门禁；补法写在 README 里。
+**CI 实测结果**：三平台全部通过并挂到 Release。Windows 约 1 分钟、Linux 约 1 分 15 秒、Android 约 12 分钟（其中 p4a 编译占 9 分钟）。
 
-排查过程中踩到两个 CI 自己的 bug：`buildozer.spec` 里留着原作者机器的绝对路径 `/home/codeworker/...`，换机器必然失败；命令写成 `yes | buildozer ... | tail` 会让退出码变成 `tail` 的 0，失败了照样绿灯。
+安卓这条链路是接手时就断的，打通花了 19 轮。按遇到顺序：
+- `buildozer.spec` 里留着原作者机器的绝对路径 `/home/codeworker/...`，换机器必失败；`p4a.source_dir` 指向 p4a 自己的克隆目录，属循环依赖
+- 命令写成 `yes | buildozer ... | tail`，退出码变成 `tail` 的 0，失败也绿灯
+- 缺 `lib/pywebview-android.jar`：它是 pywebview 的 Gradle 工程产物，上游不提交二进制。桥只有 7 个 Java 文件、import 全是 `android.*`，于是把源码 vendor 到 `android-bridge/`，用 `javac --release 8` 对着 `android.jar` 直接编，不值得为它拉整套 AGP
+- `android.add_src` 在当前 p4a 里是死代码（只解析不消费），spec 里注释掉的写法是旧时代遗留
+- `icon.filename` 是 `.ico`，buildozer 只认 PNG
+- buildozer 找 sdkmanager 只认 `$sdk/tools/bin/` 旧布局，补一条到 `cmdline-tools/latest` 的目录软链接
+- 接管外部 SDK 时预检查 build-tools 目录，得预先装好
+- runner 默认 `JAVA_HOME` 指向 JDK 11，sdkmanager 要求 17，要写进 `GITHUB_ENV`
+- 缺 `extra_manifest_application_arguments.xml`（内容就一行 `usesCleartextTraffic="true"`，但没有它 WebView 打不开 `http://127.0.0.1`）
+- `presplash.filename` 指向 `todo_presplash.png`，这文件在旧仓库里也从没存在过
+
+调试手段：job 日志要 token 才能读，于是在失败分支里发 `::error::` 注解，用公开 API `check-runs/{id}/annotations` 读。buildozer 失败时输出是「报错 → 几十行环境变量转储 → 页脚」，且每行带 ANSI 颜色码；注解要先剥颜色码、再以转储起点为锚点取前面的内容，否则抓到的全是噪音。
 
 **产物带版本号**：`MoeTransfer-1.0.0-windows-x64.exe` 这种命名。版本单一来源是 `backend/config.py`，由 `scripts/get_version.py` 读出，CI 三个平台都调它，不在别处再写一遍正则。
 

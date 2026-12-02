@@ -87,9 +87,9 @@ jobs:
   android:
     name: Android (apk)
     runs-on: ubuntu-22.04
-    # 安卓链路还在磨合（2026-12 首次打通），暂时不参与整体状态；
-    # 跑通稳定后把这行删掉，让它正常计入结论。
-    continue-on-error: true
+    # 首次打通耗时 19 轮（2026-12-02），踩过的坑都写在各步骤的注释里。
+    # 整个 job 约 12 分钟，其中 p4a 编译 Python 与依赖占 9 分钟。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -265,9 +265,7 @@ jobs:
 
   release:
     name: 挂到 Release
-    # 安卓暂时不参与门禁：缺 pywebview-android.jar（上游是 Gradle 构建产物，
-    # 仓库里没有二进制），修好之前不该拦住 Windows / Linux 的发布。
-    needs: [windows, linux]
+    needs: [windows, linux, android]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -282,7 +280,7 @@ jobs:
           mkdir -p release
           cp artifacts/windows/*.exe release/
           cp artifacts/linux/*.tar.gz release/
-          cp artifacts/android/*.apk release/ 2>/dev/null || echo "（没有安卓产物，跳过）"
+          cp artifacts/android/*.apk release/
           ls -lh release
 
       - uses: softprops/action-gh-release@v2

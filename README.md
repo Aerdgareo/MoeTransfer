@@ -145,28 +145,31 @@ tar -C dist -czf MoeTransfer-linux-x64.tar.gz MoeTransfer
 
 ### Android
 
+需要 Linux + JDK 17 + Android SDK。**构建前要多做一步**：编译 pywebview 的 Android 桥。
+
 ```bash
+# 系统依赖
 sudo apt install -y openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev \
     libncurses5-dev libncursesw5-dev cmake libffi-dev libssl-dev
 pip install buildozer cython==0.29.36
+
+# SDK：用 sdkmanager 装好 platforms;android-33 和 build-tools，然后
+export ANDROID_HOME=/path/to/android-sdk
+
+# 1. 编译 pywebview 桥 → lib/pywebview-android.jar
+scripts/build_android_bridge.sh
+
+# 2. 打 APK
 cp scripts/config/buildozer.spec .
 buildozer android debug
 # 产物：bin/*.apk
 ```
 
-首次构建要下载 Android SDK 和 NDK（约 3-5GB），半小时起步。之后有缓存会快很多。
+`lib/pywebview-android.jar` 是 `buildozer.spec` 要求的依赖，但上游 pywebview 不提交这个二进制。桥本身只有 7 个 Java 文件、零外部依赖，源码 vendor 在 `android-bridge/`，用 `javac` 对着 `android.jar` 直接编，不需要拉 Gradle。
 
-> **当前状态：跑不通。** `buildozer.spec` 里写着 `android.add_jars = lib/pywebview-android.jar`，
-> 但仓库里没有这个文件。它是 pywebview 的 `interop/android` Gradle 工程编译出来的产物，
-> 上游也不提交二进制。两条补法：
->
-> 1. 在有 Android SDK 的环境里编译一次：
->    `git clone https://github.com/r0x0r/pywebview && cd pywebview/interop/android && ./gradlew :lib:assembleRelease`，
->    把产出重命名成 `lib/pywebview-android.jar`
-> 2. 把 `interop/android/lib/src/main/java/com/pywebview/` 下的 Java 源码 vendor 进仓库，
->    改用 `android.add_src` 让 p4a 直接编译（spec 里第 188 行有注释掉的写法）
->
-> 在此之前，CI 里安卓那个 job 标了 `continue-on-error`，不影响 Windows / Linux 出包。
+首次构建要下载 NDK 和编译 Python（约 3-5GB），CI 上实测 12 分钟。之后有缓存会快很多。
+
+CI 里这一整条链路已经跑通（`.github/workflows/build.yml`），踩过的坑都写在步骤注释里。
 
 ### 为什么不建议本地 Docker
 

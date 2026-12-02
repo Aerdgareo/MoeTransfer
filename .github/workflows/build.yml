@@ -207,11 +207,16 @@ jobs:
           grep -n "^android.sdk_path" buildozer.spec
           # 日志落文件再 tail。直接 `buildozer ... | tail` 会把 buildozer 的退出码
           # 换成 tail 的 0，失败也显示成功——第一次跑就踩了这个坑。
-          if ! buildozer android debug > buildozer.log 2>&1; then
+          clean() { sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g'; }
+          if ! buildozer android debug > "$log" 2>&1; then
             echo "buildozer 失败，日志尾部："
-            tail -80 buildozer.log
-            # 顺手把关键几行挂成错误注解，方便在外面定位问题
-            echo "::error title=buildozer failed::$(tail -8 buildozer.log | tr '\n' ' ')"
+            clean < "$log" | tail -60
+            # 尾部几行通常只是 buildozer 的通用失败页脚，真正的报错在上面。
+            # 按关键字把可疑行挑出来挂成注解，否则在外面只能看到"exit 1"。
+            hint=$(clean < "$log" \
+              | grep -i -E 'error|exception|traceback|not found|no such|invalid|failed to|does not exist|cannot|unable' \
+              | tail -10 | tr '\n' ' ' | cut -c1-3500)
+            echo "::error title=buildozer failed::${hint:-<没有匹配到关键字，见步骤日志尾部>}"
             exit 1
           fi
           tail -30 buildozer.log

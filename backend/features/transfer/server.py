@@ -351,20 +351,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(payload)
             return
 
-        tag = str(release.get('tag_name') or '').lstrip('vV')
-        payload['latest'] = tag
-        payload['url'] = str(release.get('html_url') or payload['url'])
-        payload['published_at'] = str(release.get('published_at') or '')[:10]
-        payload['notes'] = str(release.get('body') or '')[:600]
-
-        if not tag:
-            payload['message'] = '没能识别对方的版本号'
-        elif _version_parts(tag) > _version_parts(current):
-            payload['has_update'] = True
-            payload['message'] = f'有新版本 {tag}'
-        else:
-            payload['message'] = '已经是最新版本'
-
+        payload.update(_parse_release(release, current, payload['url']))
         self._json(payload)
 
     def _reveal_data_dir(self) -> None:
@@ -520,6 +507,31 @@ class _Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
         self.wfile.write(data)
+
+
+def _parse_release(release: dict, current: str, fallback_url: str) -> dict:
+    """把 GitHub 的 release 响应翻译成界面要的结论。
+
+    抽成纯函数是为了能拿伪造的响应测——本机网络到不了 GitHub，
+    但这段判断逻辑必须验证。
+    """
+    tag = str(release.get('tag_name') or '').lstrip('vV')
+    result = {
+        'latest': tag,
+        'url': str(release.get('html_url') or fallback_url),
+        'published_at': str(release.get('published_at') or '')[:10],
+        'notes': str(release.get('body') or '')[:600],
+        'has_update': False,
+        'message': '',
+    }
+    if not tag:
+        result['message'] = '没能识别对方的版本号'
+    elif _version_parts(tag) > _version_parts(current):
+        result['has_update'] = True
+        result['message'] = f'有新版本 {tag}'
+    else:
+        result['message'] = '已经是最新版本'
+    return result
 
 
 def _version_parts(value: str) -> tuple:

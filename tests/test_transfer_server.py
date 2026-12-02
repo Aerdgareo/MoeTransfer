@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / 'src' if (ROOT / 'src' / 'backend').is_dir() else ROOT
 sys.path.insert(0, str(SRC))
 
-from backend.features.transfer.server import TransferServer, _version_parts  # noqa: E402
+from backend.features.transfer.server import (
+    TransferServer, _parse_release, _version_parts,
+)  # noqa: E402
 from backend.features.transfer.store import TransferStore  # noqa: E402
 
 PORT = 18877
@@ -58,8 +60,36 @@ def check_version_rules() -> None:
     print(f'PASS 版本比较：{len(cases)} 组判断正确')
 
 
+def check_update_parsing() -> None:
+    """用伪造的 GitHub 响应验证更新判断。
+
+    本机网络到不了 api.github.com，但解析逻辑不能因此不测。
+    """
+    newer = {
+        'tag_name': 'v1.1.0',
+        'html_url': 'https://github.com/Aerdgareo/MoeTransfer/releases/tag/v1.1.0',
+        'published_at': '2026-12-10T08:00:00Z',
+        'body': '修了几个问题',
+    }
+    result = _parse_release(newer, '1.0.0', 'fallback')
+    assert result['has_update'] and result['latest'] == '1.1.0', result
+    assert result['url'].endswith('v1.1.0'), result['url']
+    assert result['published_at'] == '2026-12-10', result['published_at']
+    assert '新版本' in result['message'], result['message']
+
+    same = _parse_release({'tag_name': 'v1.0.0'}, '1.0.0', 'fallback')
+    assert not same['has_update'] and same['message'] == '已经是最新版本', same
+    # 没有 html_url 时回落到项目 releases 页
+    assert same['url'] == 'fallback', same['url']
+
+    empty = _parse_release({}, '1.0.0', 'fallback')
+    assert not empty['has_update'] and '版本号' in empty['message'], empty
+    print('PASS 更新判断：新版本/已最新/响应异常 三种情况都正确')
+
+
 def main() -> None:
     check_version_rules()
+    check_update_parsing()
     workdir = Path(tempfile.mkdtemp(prefix='transfer_test_'))
     store = TransferStore(workdir)
     # 收件目录默认是用户的「下载」，测试必须指到临时目录，否则会污染真实目录

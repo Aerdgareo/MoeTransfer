@@ -30,6 +30,10 @@ MoeTransfer 的第一个版本。
 
 **关于与更新**：设置面板底部显示版本号、作者主页、项目主页，以及「检查更新」按钮。更新检查打 GitHub 的 `releases/latest`，比版本号判断有没有新版，有就给下载链接。网络不通、被限流、还没发过版本都翻译成人话，不弹红框。链接一律走系统浏览器，且只允许 GitHub 域名——这个接口能拉起浏览器，白名单外的直接拒绝。
 
+**CI 实测结果**：Windows 1 分 03 秒、Linux 1 分 15 秒通过，产物自动挂到 Release（exe 23MB、Linux 包 55MB）。安卓失败——`buildozer` 报找不到 `lib/pywebview-android.jar`，那是 pywebview 的 Gradle 工程产物，上游不提交二进制，本仓库也没有。安卓 job 暂时标 `continue-on-error`，不参与发布门禁；补法写在 README 里。
+
+排查过程中踩到两个 CI 自己的 bug：`buildozer.spec` 里留着原作者机器的绝对路径 `/home/codeworker/...`，换机器必然失败；命令写成 `yes | buildozer ... | tail` 会让退出码变成 `tail` 的 0，失败了照样绿灯。
+
 **产物带版本号**：`MoeTransfer-1.0.0-windows-x64.exe` 这种命名。版本单一来源是 `backend/config.py`，由 `scripts/get_version.py` 读出，CI 三个平台都调它，不在别处再写一遍正则。
 
 **手动添加设备**：企业 WiFi 开了 AP 隔离时广播收不到，侧栏可以填 `IP:端口` 直接加。加入前会先请求一次 `/api/info` 确认对面是谁。

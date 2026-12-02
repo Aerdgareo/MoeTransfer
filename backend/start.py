@@ -1,0 +1,155 @@
+"""互传应用的启动入口。
+
+启动顺序：
+
+    1. 准备好数据目录与 HTTP 服务（同时把前端页面伺服出去）
+    2. 建窗口，先显示加载页，避免白屏
+    3. 服务起来后把窗口指到 http://127.0.0.1:<port>/
+
+窗口加载的是一个地址而不是本地文件，这样桌面端和手机端跑的是同一个页面、
+同一套接口，不需要再维护一份 pywebview 的桥接代码。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import webview
+
+from backend.config import APP_VERSION
+from backend.features.transfer import TransferServer, TransferStore
+from backend.features.transfer.discovery import local_ip
+from backend.platforms.core.factory import get_platform_service, is_mobile_platform
+from backend.storage.paths import get_default_storage_dir
+
+service = get_platform_service()
+backend_logger = service.backend_logger()
+
+# 默认端口。被占用时服务端会自动往后找，实际端口以服务返回为准。
+DEFAULT_PORT = 8787
+
+LOADING_HTML = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
+background:#16181c;color:#9aa1ab;font:14px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.box{text-align:center}
+.spin{width:32px;height:32px;border:3px solid #2c3037;border-top-color:#4c84ff;border-radius:50%;
+margin:0 auto 14px;animation:r .9s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+</style></head><body><div class="box"><div class="spin"></div><div>正在启动 MoeTransfer…</div></div></body></html>"""
+
+ERROR_HTML = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
+background:#16181c;color:#e6e8eb;font:14px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:24px}
+.box{max-width:560px;background:#1e2126;border-radius:10px;padding:20px}
+h3{margin:0 0 10px;color:#ef6b6b;font-size:15px}
+p{margin:0;color:#9aa1ab;line-height:1.6;word-break:break-all}
+</style></head><body><div class="box"><h3>MoeTransfer 启动失败</h3><p>%s</p></div></body></html>"""
+
+
+def code_dir() -> Path:
+    """只读的代码目录，打包后指向解压出的资源根"""
+    return Path(service.get_code_dir())
+
+
+def storage_root() -> Path:
+    """数据放在 <可写目录>/data 下，和代码目录分开，便于备份和清理。"""
+    root = Path(get_default_storage_dir()) / 'data'
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _show_error(window: Any, message: str) -> None:
+    escaped = (message or '未知错误').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    try:
+        window.load_html(ERROR_HTML % escaped)
+    except Exception as exc:
+        backend_logger.error(f'展示错误页面失败: {exc}')
+
+
+def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
+    """创建窗口并启动服务。start_keyboard 参数保留以对齐平台层调用约定。"""
+    import backend.globals
+
+    backend_logger.info('=' * 60)
+    backend_logger.info(f'MoeTransfer 启动，版本 {APP_VERSION}')
+    backend_logger.info('=' * 60)
+
+    window = webview.create_window(
+        'MoeTransfer',
+        html=LOADING_HTML,
+        **service.get_window_geometry(),
+        text_select=True,
+        resizable=True,
+    )
+    backend.globals.window = window
+
+    def on_closing() -> bool:
+        """桌面端点关闭时收进托盘，服务继续跑，别的设备还能往里发东西。"""
+        if is_mobile_platform():
+            return True
+        try:
+            window.hide()
+        except Exception as exc:
+            backend_logger.error(f'隐藏窗口失败: {exc}')
+        return False
+
+    window.events.closing += on_closing
+
+    def lazy_initialize(win: Any) -> None:
+        root = storage_root()
+        backend_logger.info(f'数据目录: {root}')
+
+        try:
+            store = TransferStore(root)
+        except Exception as exc:
+            backend_logger.error(f'数据目录初始化失败: {exc}', exc_info=True)
+            _show_error(win, f'数据目录不可写：{exc}\n目录：{root}')
+            return
+
+        server = TransferServer(
+            store,
+            static_dir=code_dir() / 'frontend',
+            port=DEFAULT_PORT,
+            version=APP_VERSION,
+        )
+        ok, message = server.start(logger=backend_logger)
+        if not ok:
+            backend_logger.error(f'服务启动失败: {message}')
+            _show_error(win, message)
+            return
+
+        backend.globals.server = server
+        backend.globals.store = store
+        backend_logger.info(f'服务地址 http://{local_ip()}:{server.port}/')
+
+        # 桌面端需要放行端口，否则同一 WiFi 下的手机连不进来
+        if not is_mobile_platform():
+            try:
+                granted, note = service.add_firewall_rule(server.port)
+                backend_logger.info(f'防火墙: {"已放行" if granted else "未放行"} {note}')
+            except Exception as exc:
+                backend_logger.warning(f'配置防火墙失败（不影响本机使用）: {exc}')
+
+        try:
+            win.set_title(f'MoeTransfer · {local_ip()}:{server.port}')
+            win.load_url(server.url)
+        except Exception as exc:
+            backend_logger.error(f'加载界面失败: {exc}', exc_info=True)
+            _show_error(win, f'界面加载失败：{exc}')
+
+    try:
+        webview.start(lazy_initialize, window, private_mode=False, debug=False)
+    finally:
+        backend_logger.info('正在停止服务…')
+        server = getattr(backend.globals, 'server', None)
+        if server is not None:
+            server.stop()
+        store = getattr(backend.globals, 'store', None)
+        if store is not None:
+            store.close()
+        backend_logger.info('MoeTransfer 已退出')
+        backend_logger.info('=' * 60)

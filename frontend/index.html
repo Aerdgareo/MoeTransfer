@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MoeTransfer</title>
+    <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="topbar">
+    <div class="self">
+        <strong id="self-name">本机</strong>
+        <span id="self-addr" class="muted">正在启动…</span>
+        <span id="self-ver" class="badge"></span>
+    </div>
+    <div class="topbar-actions">
+        <button id="btn-rescan" class="btn">重新扫描</button>
+        <button id="btn-settings" class="btn">设置</button>
+    </div>
+</header>
+
+<main class="layout">
+    <aside class="peers">
+        <div class="peers-head">
+            <h2>附近设备</h2>
+            <span id="peer-count" class="muted">0</span>
+        </div>
+        <ul id="peer-list" class="peer-list"></ul>
+        <p class="hint" id="peer-hint">正在查找同一 WiFi 下的设备…</p>
+        <div class="manual-add">
+            <input id="manual-addr" class="input" type="text" placeholder="地址，如 192.168.1.9:8787">
+            <button id="btn-manual-add" class="btn btn-sm">手动添加</button>
+        </div>
+    </aside>
+
+    <section class="content">
+        <nav class="tabs">
+            <button class="tab is-active" data-tab="notes">笔记</button>
+            <button class="tab" data-tab="files">文件</button>
+        </nav>
+
+        <div class="panel" id="panel-notes">
+            <div class="editor">
+                <input id="note-title" class="input" type="text" placeholder="标题（可留空）" maxlength="80">
+                <textarea id="note-content" class="textarea" placeholder="随手记点什么，可以直接粘贴或拖入图片"></textarea>
+                <div id="note-images" class="thumb-row" hidden></div>
+                <input id="note-image-input" type="file" accept="image/*" multiple hidden>
+                <div class="editor-actions">
+                    <button id="btn-note-image" class="btn btn-sm">加图片</button>
+                    <span id="note-editing" class="muted"></span>
+                    <button id="btn-note-cancel" class="btn btn-ghost" hidden>取消编辑</button>
+                    <button id="btn-note-save" class="btn btn-primary">保存到本机</button>
+                </div>
+            </div>
+            <ul id="note-list" class="list"></ul>
+        </div>
+
+        <div class="panel" id="panel-files" hidden>
+            <div id="dropzone" class="dropzone">
+                <p>把文件拖到这里</p>
+                <button id="btn-pick" class="btn">选择文件</button>
+                <input id="file-input" type="file" multiple hidden>
+            </div>
+            <div id="upload-progress" class="upload-progress" hidden>
+                <div class="upload-bar"><i id="upload-bar-fill"></i></div>
+                <span id="upload-label" class="muted"></span>
+            </div>
+            <ul id="file-list" class="list"></ul>
+        </div>
+    </section>
+</main>
+
+<div class="modal" id="modal-settings" hidden>
+    <div class="modal-box">
+        <h3>设置</h3>
+        <label class="field">
+            <span>设备名称</span>
+            <input id="set-name" class="input" type="text" maxlength="40">
+        </label>
+        <label class="field">
+            <span>配对码</span>
+            <input id="set-code" class="input" type="text" maxlength="12" placeholder="留空表示不校验">
+        </label>
+        <p class="hint">填了配对码后，其他设备必须输入相同的码才能往这台设备发送或下载。</p>
+        <div class="modal-actions">
+            <button id="btn-settings-cancel" class="btn btn-ghost">取消</button>
+            <button id="btn-settings-save" class="btn btn-primary">保存</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal" id="modal-code" hidden>
+    <div class="modal-box">
+        <h3>输入对方的配对码</h3>
+        <p class="hint" id="code-target"></p>
+        <input id="code-input" class="input" type="text" maxlength="12" autocomplete="off">
+        <div class="modal-actions">
+            <button id="btn-code-cancel" class="btn btn-ghost">取消</button>
+            <button id="btn-code-save" class="btn btn-primary">确定</button>
+        </div>
+    </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="js/app.js"></script>
+</body>
+</html>

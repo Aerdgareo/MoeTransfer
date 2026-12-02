@@ -156,7 +156,9 @@ jobs:
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           # 探活只做参考，不让它决定成败
           "$sdkmanager" --sdk_root="$sdk" --version >> "$log" 2>&1 || echo "(--version 返回非 0，继续)"
-          if ! "$sdkmanager" --sdk_root="$sdk" "platforms;android-33" >> "$log" 2>&1; then
+          # buildozer 接管现成 SDK 时会预检查 build-tools 目录，没有就直接报
+          # "build-tools folder not found"，所以这里一并装齐
+          if ! "$sdkmanager" --sdk_root="$sdk" "platforms;android-33" "build-tools;33.0.2" "platform-tools" >> "$log" 2>&1; then
             tail -40 "$log"
             echo "::error title=sdkmanager failed::$(tail -6 "$log" | tr '\n' ' ')"
             exit 1

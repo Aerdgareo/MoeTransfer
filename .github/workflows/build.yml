@@ -87,9 +87,8 @@ jobs:
   android:
     name: Android (apk)
     runs-on: ubuntu-22.04
-    # 已知阻塞：buildozer.spec 要 lib/pywebview-android.jar，但这个 jar 是
-    # pywebview 的 interop/android Gradle 工程编译产物，上游仓库并不提交。
-    # 在补上它之前让这个 job 只做尝试，不拖累整体状态。
+    # 安卓链路还在磨合（2026-12 首次打通），暂时不参与整体状态；
+    # 跑通稳定后把这行删掉，让它正常计入结论。
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -116,20 +115,42 @@ jobs:
         # 不留任何注解，无法排查。手动装只多十来行，每一步都看得见。
         run: |
           set -euo pipefail
-          # 读不到 job 日志，失败时靠 ERR 陷阱把出错的那行命令挂成注解
-          trap 'echo "::error title=SDK setup failed::${BASH_COMMAND} (line $LINENO)"' ERR
           sdk="$RUNNER_TEMP/android-sdk"
-          mkdir -p "$sdk/cmdline-tools"
-          curl -fsSL --retry 5 \
-            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
-            -o /tmp/cmdline-tools.zip
+          mkdir -p "$sdk/cmdline-tools" "$sdk/licenses"
+          # 把许可哈希直接落文件。这就是 sdkmanager --licenses 接受后写下的形式，
+          # 省掉交互步骤；交互那一步在非终端下最容易出错。
+          printf '\n%s\n%s\n' \
+            24333f8a63b6825ea9c5514f83c2829b004d1fee \
+            d56f5187479451eabf01fb78af6dfcb131a6481e > "$sdk/licenses/android-sdk-license"
+          printf '\n%s\n%s\n' \
+            84831b9409646a918e30573bab4c9c91346d8abd \
+            504667f4c0de2afccb0c9cc3050a4d7d > "$sdk/licenses/android-sdk-preview-license"
+
+          # cmdline-tools 版本号不写死：按新到旧逐个试，Google 哪天下架旧版也不受影响
+          got=""
+          for v in 13114758 12700392 12266719 11076708; do
+            if curl -fsSL --retry 3 \
+              "https://dl.google.com/android/repository/commandlinetools-linux-${v}_latest.zip" \
+              -o /tmp/cmdline-tools.zip; then
+              got="$v"; break
+            fi
+          done
+          if [ -z "$got" ]; then
+            echo "::error title=cmdline-tools 下载失败::所有候选版本都拉不到"
+            exit 1
+          fi
+          echo "cmdline-tools: $got"
           unzip -q /tmp/cmdline-tools.zip -d "$sdk/cmdline-tools"
           mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
-          # 别用 yes | sdkmanager：sdkmanager 收完会关管道，yes 因 SIGPIPE 以 141 退出，
-          # 在 pipefail 下整条命令被判失败。给有限的 y 就够，不会有这个问题。
-          printf 'y\ny\ny\ny\ny\ny\ny\ny\n' \
-            | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses > /dev/null
-          "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "platforms;android-33" > /dev/null
+
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          log="$RUNNER_TEMP/sdkmanager.log"
+          "$sdkmanager" --sdk_root="$sdk" --version | tee "$log"
+          if ! "$sdkmanager" --sdk_root="$sdk" "platforms;android-33" >> "$log" 2>&1; then
+            tail -40 "$log"
+            echo "::error title=sdkmanager failed::$(tail -6 "$log" | tr '\n' ' ')"
+            exit 1
+          fi
           test -f "$sdk/platforms/android-33/android.jar"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
 

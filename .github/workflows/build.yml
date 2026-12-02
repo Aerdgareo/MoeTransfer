@@ -125,7 +125,10 @@ jobs:
             -o /tmp/cmdline-tools.zip
           unzip -q /tmp/cmdline-tools.zip -d "$sdk/cmdline-tools"
           mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
-          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses > /dev/null
+          # 别用 yes | sdkmanager：sdkmanager 收完会关管道，yes 因 SIGPIPE 以 141 退出，
+          # 在 pipefail 下整条命令被判失败。给有限的 y 就够，不会有这个问题。
+          printf 'y\ny\ny\ny\ny\ny\ny\ny\n' \
+            | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses > /dev/null
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" "platforms;android-33" > /dev/null
           test -f "$sdk/platforms/android-33/android.jar"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"

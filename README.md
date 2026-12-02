@@ -8,6 +8,7 @@
 
 - 手机装 APK，电脑跑桌面版；不想装 App 也行，手机浏览器直接打开电脑窗口标题里的地址就能用
 - 收到的文件直接落在「下载/MoeTransfer」这类用户能找到的位置，并按类型分好类
+- 设置里能看版本、跳作者主页和项目主页，还能一键检查更新
 - 笔记里可以直接贴图、拖图，图片跟着笔记一起发过去，接收端直接能看
 - 全程走局域网，没有云端、没有账号、没有流量限制
 
@@ -109,6 +110,16 @@ tests/                                      接口测试与双端联调测试
 ## 打包
 
 三个平台的构建方式不一样，谁都不轻松。仓库里带了 GitHub Actions 配置（`.github/workflows/build.yml`），推 tag 或者手动触发就会把三个产物都打出来，挂到 Release 上。
+
+产物文件名带版本号，版本从 `backend/config.py` 的 `APP_VERSION` 取（`scripts/get_version.py` 负责读）：
+
+```
+MoeTransfer-1.0.0-windows-x64.exe
+MoeTransfer-1.0.0-linux-x64.tar.gz
+MoeTransfer-1.0.0-android-arm64-v8a.apk
+```
+
+本地打完想改名的话，跑一下 `python scripts/get_version.py` 拿到版本号再拼。
 
 ### Windows
 

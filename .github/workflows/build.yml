@@ -27,17 +27,20 @@ jobs:
       - name: 打包
         run: pyinstaller MoeTransfer.spec --noconfirm --clean
 
-      - name: 冒烟检查
+      - name: 冒烟检查并打上版本号
         shell: pwsh
         run: |
           if (-not (Test-Path dist/MoeTransfer.exe)) { throw "没有生成 exe" }
-          $size = (Get-Item dist/MoeTransfer.exe).Length / 1MB
-          Write-Output ("exe 大小: {0:N1} MB" -f $size)
+          $version = python scripts/get_version.py
+          $target = "dist/MoeTransfer-$version-windows-x64.exe"
+          Move-Item dist/MoeTransfer.exe $target
+          $size = (Get-Item $target).Length / 1MB
+          Write-Output ("产物: {0}（{1:N1} MB）" -f $target, $size)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MoeTransfer-windows-x64
-          path: dist/MoeTransfer.exe
+          name: windows
+          path: dist/MoeTransfer-*-windows-x64.exe
           if-no-files-found: error
 
   linux:
@@ -66,16 +69,19 @@ jobs:
       - name: 打包
         run: pyinstaller MoeTransfer.spec --noconfirm --clean
 
-      - name: 打成压缩包
+      - name: 打成压缩包并打上版本号
         run: |
           test -x dist/MoeTransfer/MoeTransfer
-          tar -C dist -czf MoeTransfer-linux-x64.tar.gz MoeTransfer
-          ls -lh MoeTransfer-linux-x64.tar.gz
+          version=$(python scripts/get_version.py)
+          name="MoeTransfer-${version}-linux-x64"
+          mv dist/MoeTransfer "dist/${name}"
+          tar -C dist -czf "${name}.tar.gz" "${name}"
+          ls -lh "${name}.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MoeTransfer-linux-x64
-          path: MoeTransfer-linux-x64.tar.gz
+          name: linux
+          path: MoeTransfer-*-linux-x64.tar.gz
           if-no-files-found: error
 
   android:
@@ -114,9 +120,22 @@ jobs:
           cp scripts/config/buildozer.spec .
           yes | buildozer android debug 2>&1 | tail -60
 
+      - name: 打上版本号
+        run: |
+          version=$(python scripts/get_version.py)
+          ls -1 bin/*.apk
+          for apk in bin/*.apk; do
+            case "$apk" in
+              *arm64*) arch=arm64-v8a ;;
+              *)       arch=$(basename "$apk" .apk) ;;
+            esac
+            mv "$apk" "bin/MoeTransfer-${version}-android-${arch}.apk"
+          done
+          ls -lh bin/*.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: MoeTransfer-android-apk
+          name: android
           path: bin/*.apk
           if-no-files-found: error
 
@@ -135,9 +154,9 @@ jobs:
       - name: 整理文件
         run: |
           mkdir -p release
-          cp artifacts/MoeTransfer-windows-x64/MoeTransfer.exe release/
-          cp artifacts/MoeTransfer-linux-x64/MoeTransfer-linux-x64.tar.gz release/
-          cp artifacts/MoeTransfer-android-apk/*.apk release/ || true
+          cp artifacts/windows/*.exe release/
+          cp artifacts/linux/*.tar.gz release/
+          cp artifacts/android/*.apk release/ || true
           ls -lh release
 
       - uses: softprops/action-gh-release@v2

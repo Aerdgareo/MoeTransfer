@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
+from backend.config import APP_NAME, APP_VERSION, AUTHOR_NAME, AUTHOR_URL, PROJECT_URL
 from backend.features.transfer import sender, storage
 from backend.features.transfer.discovery import Discovery, local_ip, platform_label
 from backend.features.transfer.store import TransferStore
@@ -133,6 +134,10 @@ class _Handler(BaseHTTPRequestHandler):
                 'ok': True,
                 'app': 'moetransfer',
                 'version': self.version,
+                'app_name': APP_NAME,
+                'homepage': PROJECT_URL,
+                'author': AUTHOR_NAME,
+                'author_url': AUTHOR_URL,
                 'name': self.store.device_name(),
                 'device_id': self.store.device_id(),
                 'platform': platform_label(),
@@ -156,6 +161,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == '/api/devices':
             self._json({'ok': True, 'devices': self.discovery.probe()})
+            return
+        if path == '/api/update':
+            self._check_update()
             return
         if path == '/api/notes':
             since = (query.get('since') or [None])[0]
@@ -215,6 +223,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._error(500, f'保存失败: {exc}')
                 return
             self._json({'ok': True, 'file': record})
+            return
+
+        if path == '/api/open-url':
+            self._open_url()
             return
 
         if path == '/api/reveal':
@@ -278,6 +290,82 @@ class _Handler(BaseHTTPRequestHandler):
         self._error(404, '接口不存在')
 
     # ---------------- 具体动作 ----------------
+
+    def _open_url(self) -> None:
+        """用系统浏览器打开链接。
+
+        只放行 GitHub 的页面：这个接口能从本机拉起浏览器，白名单外的一律拒绝，
+        免得被当成任意 URL 的执行入口。
+        """
+        if self.client_address[0] not in ('127.0.0.1', '::1'):
+            self._error(403, '只允许本机调用')
+            return
+
+        data = self._read_json()
+        url = str(data.get('url') or '').strip()
+        parsed = urlparse(url)
+        if parsed.scheme != 'https' or parsed.hostname not in ('github.com', 'www.github.com'):
+            self._error(400, '只允许打开 GitHub 页面')
+            return
+
+        try:
+            import webbrowser
+
+            webbrowser.open(url)
+        except Exception as exc:
+            self._error(500, f'打开链接失败: {exc}')
+            return
+        self._json({'ok': True})
+
+    def _check_update(self) -> None:
+        """查一下 GitHub 上有没有新版本。
+
+        网络不通、被墙、触发限流都算正常情况，不该让界面报错，所以统一返回
+        一个带 message 的结果，由前端平铺展示。
+        """
+        current = APP_VERSION
+        payload = {
+            'ok': True,
+            'current': current,
+            'latest': '',
+            'has_update': False,
+            'url': PROJECT_URL + '/releases',
+            'published_at': '',
+            'notes': '',
+            'message': '',
+        }
+
+        try:
+            import json as _json
+            import urllib.request
+
+            api = PROJECT_URL.replace('github.com', 'api.github.com') + '/releases/latest'
+            request = urllib.request.Request(api, headers={
+                'Accept': 'application/vnd.github+json',
+                'User-Agent': f'{APP_NAME}/{current}',
+            })
+            with urllib.request.urlopen(request, timeout=8) as response:
+                release = _json.loads(response.read().decode('utf-8'))
+        except Exception as exc:
+            payload['message'] = _friendly_net_error(exc)
+            self._json(payload)
+            return
+
+        tag = str(release.get('tag_name') or '').lstrip('vV')
+        payload['latest'] = tag
+        payload['url'] = str(release.get('html_url') or payload['url'])
+        payload['published_at'] = str(release.get('published_at') or '')[:10]
+        payload['notes'] = str(release.get('body') or '')[:600]
+
+        if not tag:
+            payload['message'] = '没能识别对方的版本号'
+        elif _version_parts(tag) > _version_parts(current):
+            payload['has_update'] = True
+            payload['message'] = f'有新版本 {tag}'
+        else:
+            payload['message'] = '已经是最新版本'
+
+        self._json(payload)
 
     def _reveal_data_dir(self) -> None:
         """在文件管理器里打开数据目录。
@@ -432,6 +520,27 @@ class _Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
         self.wfile.write(data)
+
+
+def _version_parts(value: str) -> tuple:
+    """把 1.2.3 / v1.2.3-rc1 这类字符串取成可比较的元组"""
+    numbers = re.findall(r'\d+', value or '')
+    return tuple(int(n) for n in numbers[:3]) or (0,)
+
+
+def _friendly_net_error(exc: Exception) -> str:
+    """把网络异常翻译成人能看懂的一句话"""
+    text = str(exc) or exc.__class__.__name__
+    lowered = text.lower()
+    if 'timed out' in lowered or 'timeout' in lowered:
+        return '连接 GitHub 超时，稍后再试'
+    if 'getaddrinfo' in lowered or 'name or service' in lowered or 'temporary failure' in lowered:
+        return '解析不了 GitHub 域名，检查网络或代理'
+    if '403' in text:
+        return '请求太频繁，被 GitHub 限流了，过一会儿再试'
+    if '404' in text:
+        return '还没发布过版本'
+    return f'查询失败：{text[:80]}'
 
 
 def _quote_filename(name: str) -> str:

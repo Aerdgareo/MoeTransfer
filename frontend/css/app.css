@@ -419,3 +419,33 @@ body {
 /* 列表项正文区域可点，暗示能展开看全文 */
 .item-main[data-open] { cursor: pointer; }
 .item-main[data-open]:hover .item-title { color: var(--accent); }
+
+.about {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.about-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.about-row b { color: var(--text); font-weight: 600; }
+
+.about-link {
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 12px;
+}
+
+.about-link:hover { text-decoration: underline; }
+
+#about-update-msg { flex: 1; min-width: 0; }

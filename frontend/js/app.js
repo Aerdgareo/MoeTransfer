@@ -474,6 +474,13 @@ async function openSettings() {
         $('#set-name').value = data.device_name || '';
         $('#set-code').value = data.pairing_code || '';
         // 旧版本可能存过 :private:，现在没有这个选项了，按默认位置处理
+        const info = state.info || {};
+        $('#about-version').textContent = 'v' + (info.version || '—');
+        if (info.author) $('#about-author').textContent = info.author;
+        if (info.author_url) $('#about-author').dataset.url = info.author_url;
+        if (info.homepage) $('#about-home').dataset.url = info.homepage;
+        $('#about-update-msg').textContent = '';
+
         state.saveRootRaw = (data.save_root === ':private:' ? '' : data.save_root) || '';
         renderSaveRoot(data.save_root_info || (state.info && state.info.save_root) || {});
         if (state.info) {
@@ -601,6 +608,56 @@ function bindEvents() {
         if (event.target.classList.contains('thumb-view')) return;
         const open = event.target.closest('[data-open]');
         if (open) openNoteView(open.dataset.open);
+    });
+
+    async function openExternal(url) {
+        if (!url) return;
+        try {
+            await api('/api/open-url', { method: 'POST', body: { url } });
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    }
+
+    $('#about-author').addEventListener('click', (event) => {
+        event.preventDefault();
+        openExternal(event.currentTarget.dataset.url);
+    });
+    $('#about-home').addEventListener('click', (event) => {
+        event.preventDefault();
+        openExternal(event.currentTarget.dataset.url);
+    });
+
+    $('#btn-check-update').addEventListener('click', async () => {
+        const btn = $('#btn-check-update');
+        const msg = $('#about-update-msg');
+        btn.disabled = true;
+        btn.textContent = '检查中…';
+        msg.textContent = '';
+        try {
+            const result = await api('/api/update');
+            if (result.error) {
+                msg.textContent = result.message || '查询失败';
+            } else if (result.has_update) {
+                msg.innerHTML = `发现新版本 <b>${escapeHtml(result.latest)}</b>，`;
+                const link = document.createElement('a');
+                link.href = '#';
+                link.className = 'about-link';
+                link.textContent = '去下载';
+                link.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    openExternal(result.url);
+                });
+                msg.appendChild(link);
+            } else {
+                msg.textContent = result.message || '已经是最新版本';
+            }
+        } catch (err) {
+            msg.textContent = err.message;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '检查更新';
+        }
     });
 
     $('#btn-note-view-close').addEventListener('click', closeNoteView);

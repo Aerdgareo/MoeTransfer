@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / 'src' if (ROOT / 'src' / 'backend').is_dir() else ROOT
 sys.path.insert(0, str(SRC))
 
-from backend.features.transfer.server import TransferServer  # noqa: E402
+from backend.features.transfer.server import TransferServer, _version_parts  # noqa: E402
 from backend.features.transfer.store import TransferStore  # noqa: E402
 
 PORT = 18877
@@ -41,7 +41,25 @@ def fetch_raw(path: str) -> tuple[int, bytes]:
         return resp.status, resp.read()
 
 
+def check_version_rules() -> None:
+    """版本比较规则：新增/超时/预发布后缀都要判对"""
+    cases = [
+        ('1.0.1', '1.0.0', True),
+        ('1.0.0', '1.0.0', False),
+        ('v1.10.0', '1.9.9', True),
+        ('1.9.9', '1.10.0', False),
+        ('1.0.0-rc1', '1.0.0', False),
+        ('2.0', '1.99.99', True),
+        ('', '1.0.0', False),
+    ]
+    for latest, current, expected in cases:
+        actual = _version_parts(latest) > _version_parts(current)
+        assert actual == expected, f'{latest} > {current} 应为 {expected}，实际 {actual}'
+    print(f'PASS 版本比较：{len(cases)} 组判断正确')
+
+
 def main() -> None:
+    check_version_rules()
     workdir = Path(tempfile.mkdtemp(prefix='transfer_test_'))
     store = TransferStore(workdir)
     # 收件目录默认是用户的「下载」，测试必须指到临时目录，否则会污染真实目录

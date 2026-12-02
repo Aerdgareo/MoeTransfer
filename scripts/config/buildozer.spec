@@ -45,7 +45,9 @@ requirements = python3==3.10.12,hostpython3==3.10.12,kivy,pywebview,bottle,proxy
 #requirements.source.webview = webview
 
 # (str) Presplash of the application
-presplash.filename = todo_presplash.png
+# 原来写的 todo_presplash.png 在上游仓库里也不存在，安卓构建一直是断的；
+# 拿应用图标当启动图
+presplash.filename = app_icon.png
 
 # (str) Icon of the application
 # buildozer 只认 PNG，用 .ico 会直接报错

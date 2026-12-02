@@ -48,7 +48,8 @@ requirements = python3==3.10.12,hostpython3==3.10.12,kivy,pywebview,bottle,proxy
 presplash.filename = todo_presplash.png
 
 # (str) Icon of the application
-icon.filename = app_icon.ico
+# buildozer 只认 PNG，用 .ico 会直接报错
+icon.filename = app_icon.png
 
 # (list) Supported orientations
 # Valid options are: landscape, portrait, portrait-reverse or landscape-reverse
@@ -181,11 +182,13 @@ android.apptheme = @android:style/Theme.Material.NoActionBar
 # their classes. Don't add jars that you do not need, since extra jars can slow
 # down the build process. Allows wildcards matching, for example:
 # OUYA-ODK/libs/*.jar
+# pywebview 的 Android 桥。这是编译产物，不进版本库；
+# 构建前先跑 scripts/build_android_bridge.sh 生成（源码在 android-bridge/）
 android.add_jars = lib/pywebview-android.jar
 
 # (list) List of Java files to add to the android project (can be java or a
 # directory containing the files)
-#android.add_src = interop/android/lib/src/main/java/com/pywebview
+# android.add_src 在当前 p4a 里是死代码，别用；走 add_jars
 
 # (list) Android AAR archives to add
 #android.add_aars =

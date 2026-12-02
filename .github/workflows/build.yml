@@ -111,7 +111,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install buildozer cython==0.29.36
 
-      - name: 缓存 Android SDK / NDK
+      - name: 准备 Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-33'
+          log-accepted-android-sdk-licenses: false
+
+      - name: 编译 pywebview 桥
+        # buildozer.spec 要 lib/pywebview-android.jar。它是 pywebview 的 Gradle
+        # 工程产物，上游不提交二进制；7 个源码文件零依赖，用 javac 对着
+        # android.jar 编就够，不值得拉一整套 AGP。
+        run: bash scripts/build_android_bridge.sh
+
+      - name: 缓存 buildozer 工作目录
         uses: actions/cache@v4
         with:
           path: |
@@ -123,6 +135,9 @@ jobs:
         run: |
           set -uo pipefail
           cp scripts/config/buildozer.spec .
+          # 复用上一步装好的 SDK，省掉 buildozer 自己再下一遍
+          sed -i "s|^#android.sdk_path = .*|android.sdk_path = ${ANDROID_HOME}|" buildozer.spec
+          grep -n "^android.sdk_path" buildozer.spec
           # 日志落文件再 tail。直接 `buildozer ... | tail` 会把 buildozer 的退出码
           # 换成 tail 的 0，失败也显示成功——第一次跑就踩了这个坑。
           if ! buildozer android debug > buildozer.log 2>&1; then

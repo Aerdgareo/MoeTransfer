@@ -1,0 +1,7 @@
+# 跨平台项目：shell 脚本必须是 LF，Windows 批处理必须是 CRLF，其余交给各平台
+*.sh text eol=lf
+*.bat text eol=crlf
+*.py text eol=lf
+*.java text eol=lf
+*.yml text eol=lf
+*.spec text eol=lf

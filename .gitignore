@@ -56,3 +56,6 @@ data/*.db
 .buildozer/
 bin/
 /buildozer.spec
+
+# pywebview 安卓桥是编译产物，由 scripts/build_android_bridge.sh 生成
+lib/pywebview-android.jar

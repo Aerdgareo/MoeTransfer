@@ -106,15 +106,58 @@ backend/platforms/                          窗口、托盘、防火墙、打包
 tests/                                      接口测试与双端联调测试
 ```
 
-## 构建 APK
+## 打包
+
+三个平台的构建方式不一样，谁都不轻松。仓库里带了 GitHub Actions 配置（`.github/workflows/build.yml`），推 tag 或者手动触发就会把三个产物都打出来，挂到 Release 上。
+
+### Windows
 
 ```bash
-pip install buildozer
-cp scripts/config/buildozer.spec .
-buildozer android debug
+pip install -r requirements.txt
+pyinstaller MoeTransfer.spec --noconfirm
+# 产物：dist/MoeTransfer.exe（单文件，约 26MB）
 ```
 
-需要 Android SDK 和 NDK，首次构建下载量较大，建议在 Linux 或 WSL 下做。
+### Linux
+
+必须在 Linux 上打，PyInstaller 不做交叉编译：
+
+```bash
+sudo apt install -y libgtk-3-0 libwebkit2gtk-4.0-37 gir1.2-webkit2-4.0 \
+    libgirepository1.0-dev libcairo2-dev pkg-config
+pip install -r requirements.txt
+pyinstaller MoeTransfer.spec --noconfirm
+tar -C dist -czf MoeTransfer-linux-x64.tar.gz MoeTransfer
+```
+
+`build.py` 里还有打成 AppImage 的完整流程，需要额外装 appimagetool。
+
+### Android
+
+```bash
+sudo apt install -y openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev \
+    libncurses5-dev libncursesw5-dev cmake libffi-dev libssl-dev
+pip install buildozer cython==0.29.36
+cp scripts/config/buildozer.spec .
+buildozer android debug
+# 产物：bin/*.apk
+```
+
+首次构建要下载 Android SDK 和 NDK（约 3-5GB），半小时起步。之后有缓存会快很多。
+
+### 为什么不建议本地 Docker
+
+Docker 能跑通这三件事，但没什么优势：镜像里同样要装一遍 SDK/NDK，体积和耗时都省不下来，Windows 上还得依赖 WSL2。CI 的 runner 本身就是干净的 Linux，有缓存，还能直接把产物挂到 Release。
+
+Docker 真正合适的场景是你有台 Linux 服务器想复用。参考命令：
+
+```bash
+docker run --rm -v "$PWD":/app -w /app kivy/buildozer buildozer android debug
+docker run --rm -v "$PWD":/app -w /app python:3.12-bookworm \
+  bash -c "apt-get update && apt-get install -y libgtk-3-0 libwebkit2gtk-4.0-37 \
+  libgirepository1.0-dev libcairo2-dev pkg-config && \
+  pip install -r requirements.txt && pyinstaller MoeTransfer.spec --noconfirm"
+```
 
 ## 已知问题
 

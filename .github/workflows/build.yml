@@ -1,0 +1,146 @@
+name: build
+
+# 三个平台的产物分三个 job 跑。手动触发用 workflow_dispatch，
+# 打 tag 时自动出包并挂到 release 上。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  windows:
+    name: Windows (exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 打包
+        run: pyinstaller MoeTransfer.spec --noconfirm --clean
+
+      - name: 冒烟检查
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist/MoeTransfer.exe)) { throw "没有生成 exe" }
+          $size = (Get-Item dist/MoeTransfer.exe).Length / 1MB
+          Write-Output ("exe 大小: {0:N1} MB" -f $size)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoeTransfer-windows-x64
+          path: dist/MoeTransfer.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux (tar.gz)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装系统库
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-0 libwebkit2gtk-4.0-37 gir1.2-webkit2-4.0 \
+            python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
+            libgirepository1.0-dev libcairo2-dev pkg-config
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 打包
+        run: pyinstaller MoeTransfer.spec --noconfirm --clean
+
+      - name: 打成压缩包
+        run: |
+          test -x dist/MoeTransfer/MoeTransfer
+          tar -C dist -czf MoeTransfer-linux-x64.tar.gz MoeTransfer
+          ls -lh MoeTransfer-linux-x64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoeTransfer-linux-x64
+          path: MoeTransfer-linux-x64.tar.gz
+          if-no-files-found: error
+
+  android:
+    name: Android (apk)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: 安装 buildozer 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip openjdk-17-jdk autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
+            cmake libffi-dev libssl-dev
+
+      - name: 安装 buildozer
+        run: |
+          python -m pip install --upgrade pip
+          pip install buildozer cython==0.29.36
+
+      - name: 缓存 Android SDK / NDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            .buildozer
+          key: buildozer-${{ runner.os }}-${{ hashFiles('scripts/config/buildozer.spec') }}
+
+      - name: 打包
+        run: |
+          cp scripts/config/buildozer.spec .
+          yes | buildozer android debug 2>&1 | tail -60
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoeTransfer-android-apk
+          path: bin/*.apk
+          if-no-files-found: error
+
+  release:
+    name: 挂到 Release
+    needs: [windows, linux, android]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 整理文件
+        run: |
+          mkdir -p release
+          cp artifacts/MoeTransfer-windows-x64/MoeTransfer.exe release/
+          cp artifacts/MoeTransfer-linux-x64/MoeTransfer-linux-x64.tar.gz release/
+          cp artifacts/MoeTransfer-android-apk/*.apk release/ || true
+          ls -lh release
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true

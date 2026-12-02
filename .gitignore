@@ -51,3 +51,8 @@ data/*.db
 *.dmg
 # 运行时数据（首次启动自动生成）
 /logs/
+
+# 安卓打包：buildozer 的工作目录、产物，以及从 scripts/config 复制到根目录的配置
+.buildozer/
+bin/
+/buildozer.spec

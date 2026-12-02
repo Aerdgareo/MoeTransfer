@@ -188,10 +188,17 @@ jobs:
 
       - name: 打包
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          log=buildozer.log
+          : > "$log"
+          # 和 SDK 步骤一样：任何一条命令失败都把「哪条」挂成注解，
+          # 否则 0 秒失败只能看到一个 exit code 1
+          trap 'echo "::error title=打包步骤失败::${BASH_COMMAND} => ANDROID_HOME=${ANDROID_HOME:-<unset>} :: $(tail -3 "$log" 2>/dev/null | tr "\n" " ")"' ERR
           cp scripts/config/buildozer.spec .
           # 复用上一步装好的 SDK，省掉 buildozer 自己再下一遍
-          sed -i "s|^#android.sdk_path = .*|android.sdk_path = ${ANDROID_HOME}|" buildozer.spec
+          test -n "${ANDROID_HOME:-}"
+          # 注意 spec 里那行等号后没有空格（"#android.sdk_path ="），模式别写死空格
+          sed -i "s|^#\?android.sdk_path *=.*|android.sdk_path = ${ANDROID_HOME}|" buildozer.spec
           grep -n "^android.sdk_path" buildozer.spec
           # 日志落文件再 tail。直接 `buildozer ... | tail` 会把 buildozer 的退出码
           # 换成 tail 的 0，失败也显示成功——第一次跑就踩了这个坑。

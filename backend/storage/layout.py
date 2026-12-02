@@ -4,8 +4,8 @@
 放在零依赖模块里谁都能引用，且不会引入循环导入。
 """
 
-# 存储目录结构：<用户选择的目录>/todolist/{todo.db, attachment/}
-STORAGE_DIR_NAME = 'todolist'
+# 存储目录结构：<数据根>/data/{transfer.db, files/}
+STORAGE_DIR_NAME = 'data'
 ATTACHMENT_DIR_NAME = 'attachment'
 DB_FILE_NAME = 'todo.db'
 

@@ -338,8 +338,8 @@ android.allow_backup = True
 #p4a.local_recipes =
 
 # 强制使用本地 python-for-android，跳过官方仓库校验
-p4a.local_recipes = /home/codeworker/TodoList/.buildozer/android/platform/python-for-android
-p4a.source_dir = /home/codeworker/TodoList/.buildozer/android/platform/python-for-android
+p4a.local_recipes = /home/codeworker/MoeTransfer/.buildozer/android/platform/python-for-android
+p4a.source_dir = /home/codeworker/MoeTransfer/.buildozer/android/platform/python-for-android
 # 下载镜像切换国内镜像
 pip_index_url = https://pypi.tuna.tsinghua.edu.cn/simple
 pypi_mirror = https://pypi.tuna.tsinghua.edu.cn/simple

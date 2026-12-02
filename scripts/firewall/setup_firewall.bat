@@ -1,64 +1,40 @@
 @echo off
 chcp 65001 >nul
-echo ============================================================
-echo TodoList P2P 防火墙配置工具
-echo ============================================================
+REM MoeTransfer 防火墙规则配置（需要管理员权限）
+REM
+REM 应用启动时会自己尝试添加规则；权限不足时（没有管理员）会失败，
+REM 这时手机就连不进来。手动以管理员身份运行本脚本可以补上。
+REM
+REM TCP 8787 是传输与页面端口，UDP 8788 是设备发现端口，两个都要放行。
+
+set RULE_NAME=MoeTransfer
+set TCP_PORT=8787
+set UDP_PORT=8788
+
+echo.
+echo === MoeTransfer 防火墙配置 ===
+echo   规则名称: %RULE_NAME%
+echo   TCP 端口: %TCP_PORT%  (传输与页面)
+echo   UDP 端口: %UDP_PORT%  (设备发现)
 echo.
 
-:: 检查管理员权限
 net session >nul 2>&1
-if %errorLevel% == 0 (
-    echo [✓] 检测到管理员权限
-    echo.
-) else (
-    echo [✗] 需要管理员权限！
-    echo.
-    echo 请右键点击此文件，选择"以管理员身份运行"
-    echo.
+if errorlevel 1 (
+    echo [错误] 需要管理员权限。请右键本文件 - 以管理员身份运行。
     pause
     exit /b 1
 )
 
-:: 添加防火墙规则
-echo [1/2] 正在添加防火墙规则...
-netsh advfirewall firewall add rule name="TodoList P2P Server" dir=in action=allow protocol=TCP localport=5353 description="TodoList P2P数据传输服务" profile=any >nul 2>&1
-
-if %errorLevel% == 0 (
-    echo [✓] 防火墙规则添加成功
-    echo.
-    echo 规则详情：
-    echo   名称: TodoList P2P Server
-    echo   端口: 5353/TCP
-    echo   方向: 入站
-    echo   操作: 允许
-) else (
-    echo [✗] 防火墙规则添加失败
-    echo.
+netsh advfirewall firewall delete rule name="%RULE_NAME%" >nul 2>&1
+netsh advfirewall firewall add rule name="%RULE_NAME%" dir=in action=allow protocol=TCP localport=%TCP_PORT% description="MoeTransfer 局域网互传" profile=any >nul
+if errorlevel 1 (
+    echo [失败] 添加 TCP 规则失败。
     pause
     exit /b 1
 )
+netsh advfirewall firewall add rule name="%RULE_NAME% (UDP)" dir=in action=allow protocol=UDP localport=%UDP_PORT% description="MoeTransfer 设备发现" profile=any >nul
 
-echo.
-echo [2/2] 验证防火墙规则...
-netsh advfirewall firewall show rule name="TodoList P2P Server" >nul 2>&1
-
-if %errorLevel% == 0 (
-    echo [✓] 防火墙规则验证成功
-) else (
-    echo [✗] 防火墙规则验证失败
-    echo.
-    pause
-    exit /b 1
-)
-
-echo.
-echo ============================================================
-echo 配置完成！
-echo ============================================================
-echo.
-echo 现在您可以启动TodoList的P2P共享功能了。
-echo 其他设备应该能够扫描并连接到您的设备。
-echo.
-echo 如需删除防火墙规则，请运行: remove_firewall.bat
+echo [完成] 规则已添加。现在手机应该能在同一个 WiFi 下发现这台电脑。
+echo 如需撤销，运行 remove_firewall.bat
 echo.
 pause

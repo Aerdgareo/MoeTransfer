@@ -369,3 +369,25 @@ body {
     max-height: 92vh;
     border-radius: 8px;
 }
+
+.path-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.path-text {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    word-break: break-all;
+    user-select: all;
+}
+
+.hint + .field { margin-top: 14px; }

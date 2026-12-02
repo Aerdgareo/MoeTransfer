@@ -39,12 +39,12 @@ class WindowsService(DesktopCommonService):
         subprocess.run(f'taskkill /F /T /PID {pid}', shell=True, capture_output=True)
 
     def get_config_dir(self) -> Path:
-        """Windows 惯例：%APPDATA%/TodoList"""
+        """Windows 惯例：%APPDATA%/MoeTransfer"""
         from backend.utils.utils import APP_DIR_NAME, ensure_dir
         return ensure_dir(Path(os.environ.get('APPDATA') or Path.home()) / APP_DIR_NAME)
 
     def _packaged_data_dir(self) -> Path:
-        """打包后数据与配置同根，放 %APPDATA%/TodoList"""
+        """打包后数据与配置同根，放 %APPDATA%/MoeTransfer"""
         return self.get_config_dir()
 
     def _packaged_log_dir(self) -> Path:

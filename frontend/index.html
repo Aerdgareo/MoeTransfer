@@ -82,6 +82,13 @@
             <input id="set-code" class="input" type="text" maxlength="12" placeholder="留空表示不校验">
         </label>
         <p class="hint">填了配对码后，其他设备必须输入相同的码才能往这台设备发送或下载。</p>
+        <div class="field">
+            <span>收到的文件存在这里</span>
+            <div class="path-row">
+                <code id="set-datadir" class="path-text">—</code>
+                <button id="btn-reveal" class="btn btn-sm" hidden>打开</button>
+            </div>
+        </div>
         <div class="modal-actions">
             <button id="btn-settings-cancel" class="btn btn-ghost">取消</button>
             <button id="btn-settings-save" class="btn btn-primary">保存</button>

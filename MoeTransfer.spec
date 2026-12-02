@@ -162,11 +162,11 @@ if sys.platform == 'darwin':
         coll,                           # 🔥 将整个 COLLECT 文件夹打包进 .app，实现零解压、秒开
         name='MoeTransfer.app',
         icon=icon_file,
-        bundle_identifier='com.pywebview.todos.todolist',
+        bundle_identifier='com.aerdgareo.moetransfer',
         strip=True,               # 🔥 剥离调试符号，减小 .app 体积
         info_plist={
-            'CFBundleName': 'TodoList',
-            'CFBundleDisplayName': 'TodoList',
+            'CFBundleName': 'MoeTransfer',
+            'CFBundleDisplayName': 'MoeTransfer',
             'CFBundleShortVersionString': '1.0.0',
             'CFBundleVersion': '1',
             'NSHighResolutionCapable': True,
@@ -219,5 +219,5 @@ else:
         a.datas,
         strip=True,
         upx=False,
-        name='MoeTransfer'                # 生成解离的 dist/TodoList 目录供 AppImage 抓取
+        name='MoeTransfer'                # 生成解离的 dist/MoeTransfer 目录供 AppImage 抓取
     )

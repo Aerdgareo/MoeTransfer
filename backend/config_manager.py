@@ -32,7 +32,7 @@ class ConfigManager(LogManager):
         try:
             return self._get_config_file_path()
         except Exception as e:
-            fallback = Path(tempfile.gettempdir()) / 'TodoList' / 'app_config.json'
+            fallback = Path(tempfile.gettempdir()) / 'MoeTransfer' / 'app_config.json'
             try:
                 self.get_logger.error(f"配置文件目录解析失败，已退回临时目录: {e}", exc_info=True)
                 fallback.parent.mkdir(parents=True, exist_ok=True)

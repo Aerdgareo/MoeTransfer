@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 > nul
 echo =====================================
-echo 🚀 TodoList应用一键打包工具
+echo 🚀 MoeTransfer 应用一键打包工具
 echo =====================================
 echo.
 

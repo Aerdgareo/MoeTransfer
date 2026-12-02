@@ -56,7 +56,10 @@ def main() -> None:
         status, info = call('/api/info')
         assert status == 200 and info['app'] == 'moetransfer', info
         assert info['requires_code'] is False
-        print(f"PASS /api/info 返回设备名 {info['name']}")
+        # 界面上要把数据目录显示给用户，路径必须和实际落盘位置一致
+        assert info['data_dir'] == str(workdir), info['data_dir']
+        assert info['files_dir'] == str(workdir / 'files'), info['files_dir']
+        print(f"PASS /api/info 返回设备名 {info['name']}，数据目录 {info['data_dir']}")
 
         # 2. 笔记写入与读取
         note = {'title': '购物清单', 'content': '牛奶\n鸡蛋', 'peer': '手机'}

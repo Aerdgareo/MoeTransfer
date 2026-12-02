@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from backend.platforms.interface.service import PlatformService
 
 
-def setup_logger(platform_service: PlatformService, name: str = 'todolist',
+def setup_logger(platform_service: PlatformService, name: str = 'moetransfer',
                  level: int = logging.INFO, max_bytes: int = 10*1024*1024,
                  backup_count: int = 5) -> logging.Logger:
     """配置并返回logger实例

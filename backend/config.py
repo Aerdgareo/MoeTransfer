@@ -1,5 +1,5 @@
 """
-TodoList应用的配置文件
+互相传输应用的配置
 """
 
 from backend import APP_ROOT

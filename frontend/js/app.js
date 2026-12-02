@@ -445,6 +445,10 @@ async function openSettings() {
         const data = await api('/api/settings');
         $('#set-name').value = data.device_name || '';
         $('#set-code').value = data.pairing_code || '';
+        if (state.info) {
+            $('#set-datadir').textContent = state.info.files_dir || state.info.data_dir || '—';
+            $('#btn-reveal').hidden = !state.info.can_reveal;
+        }
         $('#modal-settings').hidden = false;
         $('#set-name').focus();
     } catch (err) {
@@ -495,6 +499,13 @@ function bindEvents() {
     $('#btn-settings').addEventListener('click', openSettings);
     $('#btn-settings-cancel').addEventListener('click', () => { $('#modal-settings').hidden = true; });
     $('#btn-settings-save').addEventListener('click', saveSettings);
+    $('#btn-reveal').addEventListener('click', async () => {
+        try {
+            await api('/api/reveal', { method: 'POST', body: {} });
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    });
 
     $('#btn-note-save').addEventListener('click', saveNote);
     $('#btn-note-cancel').addEventListener('click', resetEditor);
@@ -596,4 +607,7 @@ function bindEvents() {
 }
 
 bindEvents();
-boot();
+boot().then(() => {
+    // 支持 #settings 直达设置，排查问题时省一次点击
+    if (location.hash === '#settings') openSettings();
+});

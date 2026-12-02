@@ -139,6 +139,9 @@ class _Handler(BaseHTTPRequestHandler):
                 'host': local_ip(),
                 'port': getattr(self.server, 'server_address', ('', 0))[1],
                 'requires_code': bool(self.store.pairing_code()),
+                'data_dir': str(self.store.root),
+                'files_dir': str(self.store.files_dir),
+                'can_reveal': platform_label() != 'Android',
                 'stats': self.store.stats(),
             })
             return
@@ -211,6 +214,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({'ok': True, 'file': record})
             return
 
+        if path == '/api/reveal':
+            self._reveal_data_dir()
+            return
+
         if path == '/api/send':
             self._do_send()
             return
@@ -248,6 +255,35 @@ class _Handler(BaseHTTPRequestHandler):
         self._error(404, '接口不存在')
 
     # ---------------- 具体动作 ----------------
+
+    def _reveal_data_dir(self) -> None:
+        """在文件管理器里打开数据目录。
+
+        只允许本机调用：这是个能拉起系统程序的动作，不能让局域网里的设备触发。
+        安卓没有「文件管理器定位到某路径」的通用能力，直接拒绝。
+        """
+        if self.client_address[0] not in ('127.0.0.1', '::1'):
+            self._error(403, '只允许本机调用')
+            return
+        if platform_label() == 'Android':
+            self._error(400, '移动端无法打开文件夹')
+            return
+
+        target = str(self.store.root)
+        try:
+            import subprocess
+            import sys
+
+            if sys.platform == 'win32':
+                os.startfile(target)  # noqa: S606 - 这是既定动作，不是外部输入
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', target])
+            else:
+                subprocess.Popen(['xdg-open', target])
+        except Exception as exc:
+            self._error(500, f'打开文件夹失败: {exc}')
+            return
+        self._json({'ok': True, 'path': target})
 
     def _do_send(self) -> None:
         """把本地的文件或笔记推给对端。

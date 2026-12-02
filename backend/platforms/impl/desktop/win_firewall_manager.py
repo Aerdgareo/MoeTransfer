@@ -19,7 +19,7 @@ def is_admin() -> bool:
 class FirewallManager(LogManager):
     """Windows防火墙管理器：用于自动添加/删除P2P服务所需的防火墙规则"""
 
-    def __init__(self, rule_name: str = "TodoList P2P Server",
+    def __init__(self, rule_name: str = "MoeTransfer",
                  port: int = 5353) -> None:
         """初始化防火墙管理器
 
@@ -82,7 +82,7 @@ class FirewallManager(LogManager):
                 f'netsh advfirewall firewall add rule '
                 f'name="{self.rule_name}" '
                 f'dir=in action=allow protocol=TCP localport={self.port} '
-                f'description="TodoList P2P数据传输服务" '
+                f'description="MoeTransfer 局域网互传服务" '
                 f'profile=any'
             )
 
@@ -133,7 +133,7 @@ class FirewallManager(LogManager):
                 f'netsh advfirewall firewall add rule '
                 f'name="{self.rule_name}" '
                 f'dir=in action=allow protocol=TCP localport={self.port} '
-                f'description="TodoList P2P数据传输服务" '
+                f'description="MoeTransfer 局域网互传服务" '
                 f'profile=any'
             )
 

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from backend.platforms.interface.service import PlatformService
 
 # 平台目录下统一使用的应用名子目录
-APP_DIR_NAME = 'TodoList'
+APP_DIR_NAME = 'MoeTransfer'
 
 def ensure_dir(path: Path) -> Path:
     """创建目录（已存在则跳过）"""

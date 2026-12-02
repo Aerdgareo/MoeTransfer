@@ -8,7 +8,7 @@ from backend.platforms.impl.desktop.common.common_impl import DesktopCommonServi
 
 class MacService(DesktopCommonService):
     def _packaged_data_dir(self) -> Path:
-        """macOS 惯例：~/Library/Application Support/TodoList
+        """macOS 惯例：~/Library/Application Support/MoeTransfer
         .app bundle 内不应写数据（只读分发、签名校验），必须落用户目录。
         """
         from backend.utils.utils import ensure_dir

@@ -216,7 +216,7 @@ class AndroidService(PlatformService):
 
         home = Path.home()
         if home.is_absolute():
-            candidates.append(home / '.todolist')
+            candidates.append(home / '.moetransfer')
 
         candidates.append(Path(os.getcwd()))
         return candidates

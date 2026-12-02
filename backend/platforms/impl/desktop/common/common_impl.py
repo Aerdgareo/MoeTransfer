@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from backend.config import APP_NAME as CONFIG_APP_NAME
 from backend.platforms.interface.service import PlatformService
 from backend.utils.api_errors import CancelledError
 from backend.utils.utils import APP_DIR_NAME, ensure_dir
@@ -15,7 +16,8 @@ from backend.utils.utils import APP_DIR_NAME, ensure_dir
 import backend.globals
 
 class DesktopCommonService(PlatformService):
-    APP_NAME: str = 'TodoList'
+    # 单实例互斥、开机自启项、配置目录都用这个名字，必须和 config 保持一致
+    APP_NAME: str = CONFIG_APP_NAME
 
     # 无法获取屏幕信息时的兜底窗口尺寸
     DEFAULT_WINDOW_SIZE: tuple = (1000, 700)

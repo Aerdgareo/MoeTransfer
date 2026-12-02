@@ -8,12 +8,12 @@ from backend.platforms.impl.desktop.common.common_impl import DesktopCommonServi
 
 class LinuxService(DesktopCommonService):
     def _packaged_data_dir(self) -> Path:
-        """打包后数据落 ~/.todolist
+        """打包后数据落 ~/.moetransfer
 
         AppImage 挂载点只读；沿用历史目录名，避免旧版本数据迁移时找不到。
         """
         from backend.utils.utils import ensure_dir
-        return ensure_dir(Path.home() / '.todolist')
+        return ensure_dir(Path.home() / '.moetransfer')
 
     def _packaged_log_dir(self) -> Path:
         """打包后日志同样落用户目录：AppImage 挂载点只读"""
@@ -99,7 +99,7 @@ class LinuxService(DesktopCommonService):
     Hidden=false
     NoDisplay=false
     X-GNOME-Autostart-enabled=true
-    Comment=TodoList应用
+    Comment=MoeTransfer 局域网互传
     """
 
             with open(desktop_file, 'w', encoding='utf-8') as f:

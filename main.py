@@ -13,7 +13,7 @@ project_root = Path(__file__).parent
 # 检查是否在打包环境（AppImage / PyInstaller 单文件模式）下运行
 if hasattr(sys, '_MEIPASS'):
     # 打包环境：可写目录指向用户家目录
-    data_dir = Path.home() / '.lantransfer'
+    data_dir = Path.home() / '.moetransfer'
 else:
     # 如果是本地开发环境，依然保存在项目根目录下
     data_dir = project_root

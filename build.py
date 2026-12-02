@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TodoList应用打包脚本
+MoeTransfer 打包脚本
 """
 
 import os
@@ -128,8 +128,8 @@ def copy_additional_files():
         start_script = dist_dir / 'start.bat'
         with open(start_script, 'w', encoding='utf-8') as f:
             f.write('''@echo off
-echo 启动TodoList应用...
-TodoList.exe
+echo 启动MoeTransfer 应用...
+MoeTransfer.exe
 pause
 ''')
         print(f"   创建: start.bat")
@@ -139,7 +139,7 @@ pause
         with open(start_script, 'w', encoding='utf-8') as f:
             f.write('''#!/bin/bash
 cd "$(dirname "$0")"
-open TodoList.app
+open MoeTransfer.app
 ''')
         # 添加执行权限
         start_script.chmod(0o755)
@@ -149,13 +149,13 @@ def create_dmg():
     """将 macOS 的 .app 打包为 .dmg 映像档并输出到 dist 目录"""
     print("🍏 开始制作 macOS DMG 安装包...")
 
-    app_path = Path('dist/TodoList.app')
+    app_path = Path('dist/MoeTransfer.app')
     # 修改此处：将输出路径指定到 dist 目录下
-    dmg_output = Path('dist/TodoList_Setup.dmg')
+    dmg_output = Path('dist/MoeTransfer_Setup.dmg')
     tmp_dmg_dir = Path('build/dmg_root')
 
     if not app_path.exists():
-        print("   ❌ 未找到 TodoList.app，无法制作 DMG")
+        print("   ❌ 未找到 MoeTransfer.app，无法制作 DMG")
         return False
 
     try:
@@ -185,7 +185,7 @@ def create_dmg():
         print("   -> 正在使用 hdiutil 生成 DMG 映像...")
         cmd = [
             'hdiutil', 'create',
-            '-volname', 'TodoList 安装程序',
+            '-volname', 'MoeTransfer 安装程序',
             '-srcfolder', str(tmp_dmg_dir),
             '-ov',
             '-format', 'UDZO',  # 采用压缩格式
@@ -234,7 +234,7 @@ def create_appimage():
     (appdir / 'usr/bin').mkdir(parents=True)
 
     # 2. 复制 PyInstaller 生成的可执行文件（兼容目录模式和单文件模式）
-    dist_src = Path('dist/TodoList')
+    dist_src = Path('dist/MoeTransfer')
     if dist_src.is_dir():
         # 如果是 COLLECT 生成的文件夹，将其内容全量搬运
         for item in dist_src.iterdir():
@@ -244,25 +244,25 @@ def create_appimage():
                 shutil.copy2(item, appdir / 'usr/bin')
     else:
         # 如果是单文件模式，走原有的单文件拷贝
-        shutil.copy2(dist_src, appdir / 'usr/bin/TodoList')
+        shutil.copy2(dist_src, appdir / 'usr/bin/MoeTransfer')
 
     # 3. 创建 .desktop 文件
     desktop_content = """[Desktop Entry]
-Name=TodoList
+Name=MoeTransfer
 Comment=A simple todo list app
-Exec=TodoList
-Icon=todolist
+Exec=MoeTransfer
+Icon=moetransfer
 Terminal=false
 Type=Application
 Categories=Utility;
-StartupWMClass=TodoList
+StartupWMClass=MoeTransfer
 """
 
     # 写入小写的桌面文件
-    (appdir / 'todolist.desktop').write_text(desktop_content)
+    (appdir / 'moetransfer.desktop').write_text(desktop_content)
 
     (appdir / 'usr/share/applications').mkdir(parents=True, exist_ok=True)
-    (appdir / 'usr/share/applications/todolist.desktop').write_text(desktop_content)
+    (appdir / 'usr/share/applications/moetransfer.desktop').write_text(desktop_content)
 
     # 4. 处理图标
     icon_src = Path('app_icon.png')
@@ -295,7 +295,7 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 export WEBKIT_DISABLE_GPU_PROCESS=1
 export NO_AT_BRIDGE=1
 
-exec $HERE/usr/bin/TodoList "$@"
+exec $HERE/usr/bin/MoeTransfer "$@"
 """
     (appdir / 'AppRun').write_text(apprun_content)
     (appdir / 'AppRun').chmod(0o755)
@@ -303,7 +303,7 @@ exec $HERE/usr/bin/TodoList "$@"
     # 6. 查找 runtime 文件
     runtime_file = Path(runtime_name)
     if not runtime_file.exists():
-        alt_runtime = Path(f'/home/ubuntu24/TodoList/{runtime_name}')
+        alt_runtime = Path(f'/home/ubuntu24/MoeTransfer/{runtime_name}')
         if alt_runtime.exists():
             runtime_file = alt_runtime
         else:
@@ -316,7 +316,7 @@ exec $HERE/usr/bin/TodoList "$@"
 
     for comp in compressions:
         print(f"   -> 使用 {comp} 压缩生成 squashfs...")
-        squashfs_file = Path(f'build/TodoList-{comp}.squashfs')
+        squashfs_file = Path(f'build/MoeTransfer-{comp}.squashfs')
         if squashfs_file.exists():
             squashfs_file.unlink()
 
@@ -336,7 +336,7 @@ exec $HERE/usr/bin/TodoList "$@"
             return False
 
         # 拼接 runtime 与 squashfs
-        output = Path('dist') / f'TodoList-{arch}-{comp}.AppImage'
+        output = Path('dist') / f'MoeTransfer-{arch}-{comp}.AppImage'
         if output.exists():
             output.unlink()
 
@@ -360,7 +360,7 @@ exec $HERE/usr/bin/TodoList "$@"
 def main():
     """主函数"""
     print("=" * 50)
-    print("🚀 TodoList应用打包工具")
+    print("🚀 MoeTransfer 应用打包工具")
     print("=" * 50)
     
     # 检查当前目录
@@ -409,19 +409,19 @@ def main():
                 shutil.copy('app_icon.png', user_icons_dir / 'moetransfer.png')
 
                 integrated_desktop = f"""[Desktop Entry]
-        Name=TodoList
+        Name=MoeTransfer
         Comment=A simple todo list app
         Exec={appimage_path}
-        Icon=todolist
+        Icon=moetransfer
         Terminal=false
         Type=Application
         Categories=Utility;
-        StartupWMClass=TodoList
+        StartupWMClass=MoeTransfer
         """
                 # 2. 写入到当前用户的应用程序目录中
-                (apps_dir / 'todolist.desktop').write_text(integrated_desktop, encoding='utf-8')
-                print(" ✅ 已成功将 TodoList 添加到系统的“应用程序”菜单中！")
-                print(" 📝 现在你可以直接在 Ubuntu 的应用中心搜索 'TodoList' 并看到图标了。")
+                (apps_dir / 'moetransfer.desktop').write_text(integrated_desktop, encoding='utf-8')
+                print(" ✅ 已成功将 MoeTransfer 添加到系统的“应用程序”菜单中！")
+                print(" 📝 现在你可以直接在 Ubuntu 的应用中心搜索 'MoeTransfer' 并看到图标了。")
 
                 # 3. 刷新 GNOME 桌面数据库缓存
                 subprocess.run(['update-desktop-database', str(apps_dir)], capture_output=True)
@@ -432,22 +432,22 @@ def main():
     print("✅ 打包完成!")
     print("=" * 50)
     if sys.platform == 'darwin':
-        print("🍎 macOS 应用已生成：dist/TodoList.app")
-        print("📦 DMG 安装包位置：dist/TodoList_Setup.dmg")
-        print("\n🎉 TodoList应用已成功打包为 DMG 程序!")
+        print("🍎 macOS 应用已生成：dist/MoeTransfer.app")
+        print("📦 DMG 安装包位置：dist/MoeTransfer_Setup.dmg")
+        print("\n🎉 MoeTransfer 应用已成功打包为 DMG 程序!")
         print("📝 使用说明:")
-        print("   1. 双击打开 TodoList_Setup.dmg")
-        print("   2. 将 TodoList 图标拖拽至 Applications 文件夹即可完成安装")
+        print("   1. 双击打开 MoeTransfer_Setup.dmg")
+        print("   2. 将 MoeTransfer 图标拖拽至 Applications 文件夹即可完成安装")
     elif sys.platform == 'win32':
-        print(f"📁 可执行文件位置: dist/TodoList.exe")
-        print("\n🎉 TodoList应用已成功打包为exe程序!")
+        print(f"📁 可执行文件位置: dist/MoeTransfer.exe")
+        print("\n🎉 MoeTransfer 应用已成功打包为exe程序!")
         print("📝 使用说明:")
         print("   1. 将dist文件夹复制到目标电脑")
-        print("   2. 双击TodoList.exe运行应用")
+        print("   2. 双击MoeTransfer.exe运行应用")
     else:
         arch, _ = get_arch_info()
-        print(f"🐧 Linux 可执行文件位置: dist/TodoList")
-        print(f"\n🎉 TodoList 应用已成功打包为 AppImage 程序!")
+        print(f"🐧 Linux 可执行文件位置: dist/MoeTransfer")
+        print(f"\n🎉 MoeTransfer 应用已成功打包为 AppImage 程序!")
         print("📝 生成的文件：")
         if 'generated_appimages' in locals() and generated_appimages:
             for f in generated_appimages:

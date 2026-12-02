@@ -213,15 +213,16 @@ jobs:
           if ! buildozer android debug > "$log" 2>&1; then
             echo "buildozer 失败，日志尾部："
             clean < "$log" | tail -60
-            # buildozer 失败时固定打印七八行页脚，tail 出来全是它。先把页脚
-            # 和空行滤掉，再把真正的末尾带出来挂注解；另附一份按关键字挑的。
-            body=$(clean < "$log" \
-              | grep -v -E 'Buildozer failed to execute|error might be hidden|read the full log|raising an issue|bug report|Error code:|AGENT_TOOLSDIRECTORY|hostedtoolcache' \
+            # buildozer 失败时先打印页脚，再吐一大段环境变量，日志末尾全是噪音。
+            # 以页脚行为锚点，取它前面的 20 行才是真正的报错。
+            mark=$(grep -n 'Buildozer failed to execute the last command' "$log" | head -1 | cut -d: -f1)
+            [ -n "$mark" ] || mark=$(wc -l < "$log")
+            start=$(( mark > 20 ? mark - 20 : 1 ))
+            body=$(clean < "$log" | sed -n "${start},$((mark - 1))p" \
               | grep -v -E '^[# ]*$' \
-              | tail -16 | cut -c1-200 | tr '\n' ' ' | cut -c1-3600) || true
-            hint=$(clean < "$log" \
+              | cut -c1-220 | tr '\n' ' ' | cut -c1-3600) || true
+            hint=$(clean < "$log" | sed -n "1,$((mark - 1))p" \
               | grep -i -E 'error|exception|traceback|not found|no such|invalid|failed to|does not exist|cannot|unable' \
-              | grep -v -E 'Buildozer failed to execute|error might be hidden|read the full log|raising an issue|bug report|Error code:' \
               | tail -6 | cut -c1-200 | tr '\n' ' ' | cut -c1-1500) || true
             echo "::error title=buildozer failed（日志末尾）::${body:-<空>}"
             [ -n "$hint" ] && echo "::error title=buildozer failed（关键字行）::${hint}"

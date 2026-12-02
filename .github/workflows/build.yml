@@ -170,6 +170,9 @@ jobs:
           ln -s "$sdk/cmdline-tools/latest" "$sdk/tools"
           test -x "$sdk/tools/bin/sdkmanager"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          # 后续步骤（buildozer 会反复调 sdkmanager）也必须用这个 JDK，
+          # runner 默认的 JAVA_HOME 指向 JDK 11，sdkmanager 会直接拒绝运行
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
 
       - name: 编译 pywebview 桥
         # buildozer.spec 要 lib/pywebview-android.jar。它是 pywebview 的 Gradle

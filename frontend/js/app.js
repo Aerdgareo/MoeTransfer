@@ -12,6 +12,7 @@ const state = {
     peerId: null,
     editingNoteId: null,
     editingImages: [],
+    saveRootRaw: '',
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -445,8 +446,11 @@ async function openSettings() {
         const data = await api('/api/settings');
         $('#set-name').value = data.device_name || '';
         $('#set-code').value = data.pairing_code || '';
+        // 旧版本可能存过 :private:，现在没有这个选项了，按默认位置处理
+        state.saveRootRaw = (data.save_root === ':private:' ? '' : data.save_root) || '';
+        renderSaveRoot(data.save_root_info || (state.info && state.info.save_root) || {});
         if (state.info) {
-            $('#set-datadir').textContent = state.info.files_dir || state.info.data_dir || '—';
+            // 三个点就是「打开目录」，安卓打不开文件管理器，隐藏
             $('#btn-reveal').hidden = !state.info.can_reveal;
         }
         $('#modal-settings').hidden = false;
@@ -456,11 +460,29 @@ async function openSettings() {
     }
 }
 
+function renderSaveRoot(info) {
+    const input = $('#set-save-root');
+    const raw = state.saveRootRaw;
+    // 空值表示用默认位置，靠 placeholder 把默认路径显示出来
+    input.value = raw || '';
+    input.placeholder = info.default || '默认位置';
+
+    const label = raw ? '自定义位置' : '默认位置';
+    const path = raw || info.default || '';
+    const cats = (info.categories || []).join(' · ');
+    $('#save-root-hint').textContent = `${label}：${path}${cats ? '\n会按类型分到：' + cats : ''}`;
+    $('#save-root-hint').style.whiteSpace = 'pre-line';
+}
+
 async function saveSettings() {
     try {
         await api('/api/settings', {
             method: 'POST',
-            body: { device_name: $('#set-name').value.trim(), pairing_code: $('#set-code').value.trim() },
+            body: {
+                device_name: $('#set-name').value.trim(),
+                pairing_code: $('#set-code').value.trim(),
+                save_root: state.saveRootRaw,
+            },
         });
         $('#modal-settings').hidden = true;
         await boot();
@@ -499,11 +521,33 @@ function bindEvents() {
     $('#btn-settings').addEventListener('click', openSettings);
     $('#btn-settings-cancel').addEventListener('click', () => { $('#modal-settings').hidden = true; });
     $('#btn-settings-save').addEventListener('click', saveSettings);
+    $('#set-save-root').addEventListener('input', (event) => {
+        // 手动输入即视为自定义位置
+        state.saveRootRaw = event.target.value.trim();
+        $('#save-root-hint').textContent = state.saveRootRaw
+            ? `自定义位置：${state.saveRootRaw}`
+            : '默认位置';
+    });
+
+    $('#btn-root-default').addEventListener('click', async () => {
+        state.saveRootRaw = '';
+        renderSaveRoot((state.info && state.info.save_root) || {});
+    });
+
+    // 三个点：把输入框里的位置落库（没改就是原值），再在文件管理器里打开
     $('#btn-reveal').addEventListener('click', async () => {
+        const btn = $('#btn-reveal');
+        btn.disabled = true;
         try {
+            await api('/api/settings', {
+                method: 'POST',
+                body: { save_root: state.saveRootRaw },
+            });
             await api('/api/reveal', { method: 'POST', body: {} });
         } catch (err) {
             toast(err.message, 'error');
+        } finally {
+            btn.disabled = false;
         }
     });
 

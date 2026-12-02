@@ -126,6 +126,10 @@ def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
         backend.globals.store = store
         backend_logger.info(f'服务地址 http://{local_ip()}:{server.port}/')
 
+        from backend.features.transfer import storage
+        save_root = store.save_root()
+        backend_logger.info(f'收件目录: {save_root}（{storage.kind_of(store.get_setting("save_root"))}）')
+
         # 桌面端需要放行端口，否则同一 WiFi 下的手机连不进来
         if not is_mobile_platform():
             try:

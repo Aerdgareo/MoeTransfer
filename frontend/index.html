@@ -83,11 +83,15 @@
         </label>
         <p class="hint">填了配对码后，其他设备必须输入相同的码才能往这台设备发送或下载。</p>
         <div class="field">
-            <span>收到的文件存在这里</span>
+            <span>收到的文件保存到</span>
             <div class="path-row">
-                <code id="set-datadir" class="path-text">—</code>
-                <button id="btn-reveal" class="btn btn-sm" hidden>打开</button>
+                <input id="set-save-root" class="input" type="text" placeholder="默认位置">
+                <button id="btn-reveal" class="btn btn-sm" hidden title="打开这个目录">...</button>
             </div>
+            <div class="path-tools">
+                <button id="btn-root-default" class="btn btn-sm btn-ghost">默认位置</button>
+            </div>
+            <p class="hint" id="save-root-hint">—</p>
         </div>
         <div class="modal-actions">
             <button id="btn-settings-cancel" class="btn btn-ghost">取消</button>

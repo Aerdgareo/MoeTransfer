@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -20,6 +21,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional
+
+from backend.features.transfer import storage
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS notes (
@@ -40,7 +43,8 @@ CREATE TABLE IF NOT EXISTS files (
     created_at  TEXT NOT NULL,
     direction   TEXT NOT NULL DEFAULT 'in',
     peer        TEXT NOT NULL DEFAULT '',
-    stored_name TEXT NOT NULL
+    stored_name TEXT NOT NULL,
+    path        TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -115,9 +119,18 @@ class TransferStore:
 
     def _migrate_locked(self) -> None:
         """把旧库补到当前结构：新增列走 ALTER，不重建表，历史数据原样保留。"""
-        columns = {row['name'] for row in self._conn.execute('PRAGMA table_info(notes)')}
-        if 'images' not in columns:
+        note_columns = {row['name'] for row in self._conn.execute('PRAGMA table_info(notes)')}
+        if 'images' not in note_columns:
             self._conn.execute("ALTER TABLE notes ADD COLUMN images TEXT NOT NULL DEFAULT '[]'")
+
+        file_columns = {row['name'] for row in self._conn.execute('PRAGMA table_info(files)')}
+        if 'path' not in file_columns:
+            self._conn.execute("ALTER TABLE files ADD COLUMN path TEXT NOT NULL DEFAULT ''")
+            # 老版本把文件放在 <数据根>/files 下，补上绝对路径指向原位置
+            self._conn.execute(
+                'UPDATE files SET path = ? || stored_name WHERE path = \'\'',
+                (str(self.files_dir) + os.sep,),
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -262,20 +275,30 @@ class TransferStore:
             ).fetchall()
         return [self._file_row(r) for r in rows]
 
+    def save_root(self) -> Path:
+        """收到文件的根目录（设置优先，其次是平台默认）"""
+        return storage.resolve(self.get_setting('save_root'), self.root)
+
     def get_file(self, file_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._conn.execute('SELECT * FROM files WHERE id = ?', (file_id,)).fetchone()
         return self._file_row(row) if row else None
 
     def file_path(self, file_id: str) -> Optional[Path]:
+        """记录对应的实体文件。路径可以是收件目录里的任意位置。"""
         with self._lock:
             row = self._conn.execute(
-                'SELECT stored_name FROM files WHERE id = ?', (file_id,)
+                'SELECT stored_name, path FROM files WHERE id = ?', (file_id,)
             ).fetchone()
         if not row:
             return None
-        path = self.files_dir / row['stored_name']
-        return path if path.exists() else None
+        if row['path']:
+            path = Path(row['path'])
+            if path.exists():
+                return path
+        # 迁移前的记录没有 path 字段，回退到旧的集中目录
+        legacy = self.files_dir / row['stored_name']
+        return legacy if legacy.exists() else None
 
     def save_stream(
         self,
@@ -291,9 +314,8 @@ class TransferStore:
         半截文件会被删掉，不会进数据库。
         """
         file_id = new_id()
-        name = safe_filename(filename)
-        stored_name = f'{file_id}__{name}'
-        target = self.files_dir / stored_name
+        directory = storage.ensure_category_dir(self.save_root(), filename)
+        target = storage.unique_target(directory, filename)
 
         digest = hashlib.sha256()
         written = 0
@@ -312,19 +334,20 @@ class TransferStore:
 
         record = {
             'id': file_id,
-            'name': name,
+            'name': target.name,
             'size': written or size,
             'sha256': digest.hexdigest(),
             'created_at': now_iso(),
             'direction': direction,
             'peer': peer,
+            'path': str(target),
         }
         with self._lock:
             self._conn.execute(
-                'INSERT INTO files(id, name, size, sha256, created_at, direction, peer, stored_name) '
-                'VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
-                (file_id, name, record['size'], record['sha256'], record['created_at'],
-                 direction, peer, stored_name),
+                'INSERT INTO files(id, name, size, sha256, created_at, direction, peer, '
+                'stored_name, path) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (file_id, record['name'], record['size'], record['sha256'],
+                 record['created_at'], direction, peer, target.name, str(target)),
             )
             self._conn.commit()
         return record

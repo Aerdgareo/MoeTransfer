@@ -55,6 +55,9 @@ def main() -> None:
     store_b = TransferStore(dir_b)
     store_a.set_setting('device_name', '电脑A')
     store_b.set_setting('device_name', '手机B')
+    # 收件目录指到临时目录，避免测试往真实的「下载」里写文件
+    store_a.set_setting('save_root', str(dir_a / 'received'))
+    store_b.set_setting('save_root', str(dir_b / 'received'))
 
     server_a = TransferServer(store_a, static_dir=None, port=PORT_A)
     # 两台都在 127.0.0.1 上，「本机界面免校验」会把发送方当成自己也放行，

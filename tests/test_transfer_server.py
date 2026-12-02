@@ -44,6 +44,8 @@ def fetch_raw(path: str) -> tuple[int, bytes]:
 def main() -> None:
     workdir = Path(tempfile.mkdtemp(prefix='transfer_test_'))
     store = TransferStore(workdir)
+    # 收件目录默认是用户的「下载」，测试必须指到临时目录，否则会污染真实目录
+    store.set_setting('save_root', str(workdir / 'received'))
     # trust_local=False：让测试从本机发出的请求也走配对码校验，
     # 否则 127.0.0.1 会被当成「本机界面」直接放行
     server = TransferServer(store, static_dir=None, port=PORT, trust_local=False)
@@ -58,8 +60,9 @@ def main() -> None:
         assert info['requires_code'] is False
         # 界面上要把数据目录显示给用户，路径必须和实际落盘位置一致
         assert info['data_dir'] == str(workdir), info['data_dir']
-        assert info['files_dir'] == str(workdir / 'files'), info['files_dir']
-        print(f"PASS /api/info 返回设备名 {info['name']}，数据目录 {info['data_dir']}")
+        assert info['save_root']['kind'] == 'custom', info['save_root']
+        assert info['save_root']['path'] == str(workdir / 'received'), info['save_root']
+        print(f"PASS /api/info 返回设备名 {info['name']}，收件目录 {info['save_root']['path']}")
 
         # 2. 笔记写入与读取
         note = {'title': '购物清单', 'content': '牛奶\n鸡蛋', 'peer': '手机'}

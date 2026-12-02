@@ -391,3 +391,10 @@ body {
 }
 
 .hint + .field { margin-top: 14px; }
+
+.path-tools {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+}

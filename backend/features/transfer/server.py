@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-from backend.features.transfer import sender
+from backend.features.transfer import sender, storage
 from backend.features.transfer.discovery import Discovery, local_ip, platform_label
 from backend.features.transfer.store import TransferStore
 
@@ -140,7 +140,7 @@ class _Handler(BaseHTTPRequestHandler):
                 'port': getattr(self.server, 'server_address', ('', 0))[1],
                 'requires_code': bool(self.store.pairing_code()),
                 'data_dir': str(self.store.root),
-                'files_dir': str(self.store.files_dir),
+                'save_root': storage.describe(self.store.get_setting('save_root'), self.store.root),
                 'can_reveal': platform_label() != 'Android',
                 'stats': self.store.stats(),
             })
@@ -165,10 +165,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({'ok': True, 'files': self.store.list_files()})
             return
         if path == '/api/settings':
+            setting = self.store.get_setting('save_root')
             self._json({
                 'ok': True,
                 'device_name': self.store.device_name(),
                 'pairing_code': self.store.pairing_code(),
+                'save_root': setting,
+                'save_root_info': storage.describe(setting, self.store.root),
             })
             return
         if path.startswith('/api/files/') and path.endswith('/download'):
@@ -230,10 +233,24 @@ class _Handler(BaseHTTPRequestHandler):
             if 'pairing_code' in data:
                 code = str(data.get('pairing_code') or '').strip()[:12]
                 self.store.set_setting('pairing_code', code)
+            if 'save_root' in data:
+                raw = str(data.get('save_root') or '').strip()
+                if raw and raw != storage.PRIVATE_MARK:
+                    raw = str(Path(raw).expanduser())
+                    # 提前建一层，用户填了个不存在的路径也能立刻知道行不行
+                    try:
+                        Path(raw).mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        self._error(400, f'这个位置不可写：{exc}')
+                        return
+                self.store.set_setting('save_root', raw)
+            setting = self.store.get_setting('save_root')
             self._json({
                 'ok': True,
                 'device_name': self.store.device_name(),
                 'pairing_code': self.store.pairing_code(),
+                'save_root': setting,
+                'save_root_info': storage.describe(setting, self.store.root),
             })
             return
 
@@ -269,7 +286,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(400, '移动端无法打开文件夹')
             return
 
-        target = str(self.store.root)
+        target = str(self.store.save_root())
         try:
             import subprocess
             import sys

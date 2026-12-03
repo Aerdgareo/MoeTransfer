@@ -344,7 +344,9 @@ class _Handler(BaseHTTPRequestHandler):
             import json as _json
             import urllib.request
 
-            api = PROJECT_URL.replace('github.com', 'api.github.com') + '/releases/latest'
+            # https://github.com/o/r → https://api.github.com/repos/o/r
+            api = PROJECT_URL.replace('https://github.com/',
+                                      'https://api.github.com/repos/') + '/releases/latest'
             request = urllib.request.Request(api, headers={
                 'Accept': 'application/vnd.github+json',
                 'User-Agent': f'{APP_NAME}/{current}',

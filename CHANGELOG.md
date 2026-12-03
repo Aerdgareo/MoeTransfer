@@ -1,5 +1,14 @@
 # 更新记录
 
+## V1.0.3 · MoeTransfer
+
+- **检查更新地址**：之前是拿 `github.com` 直接替换成 `api.github.com`，少了
+  `/repos/`，所以真机上一直报「还没发布过版本」。现在拼成
+  `https://api.github.com/repos/<owner>/<repo>/releases/latest`。
+- **APK 可覆盖安装**：CI 每次用 runner 临时生成的 debug keystore，版本之间签名
+  不一致，用户升级必须卸载。仓库固定一份标准 debug key，构建前复制到
+  `$HOME/.android/debug.keystore`，之后新版本能直接覆盖旧版。
+
 ## V1.0.2 · MoeTransfer
 
 - **安卓选文件可用第三方文件管理器**：`ACTION_OPEN_DOCUMENT`（SAF）与

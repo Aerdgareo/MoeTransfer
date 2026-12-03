@@ -196,6 +196,16 @@ jobs:
             .buildozer
           key: buildozer-${{ runner.os }}-${{ hashFiles('scripts/config/buildozer.spec') }}
 
+      - name: 固定调试签名
+        # buildozer android debug 默认用 runner 临时生成的 debug.keystore，
+        # 每次构建签名都不同，用户没法直接覆盖安装。仓库里放标准 debug key，
+        # 每个 runner 都复制同一份，版本之间签名才一致。
+        run: |
+          mkdir -p "$HOME/.android"
+          cp scripts/config/debug.keystore "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey > /dev/null
+
       - name: 打包
         run: |
           set -euo pipefail

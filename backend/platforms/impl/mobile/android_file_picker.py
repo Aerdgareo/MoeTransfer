@@ -38,12 +38,14 @@ class PickerError(Exception):
     """选到了文件但处理失败。"""
 
 
-def _load_jnius() -> tuple:
+def _load_jnius() -> Any:
     try:
-        from jnius import autoclass, jarray  # type: ignore
+        from jnius import autoclass  # type: ignore
     except Exception as exc:
-        raise PickerUnavailable('当前环境缺少 jnius，无法打开文件选择器') from exc
-    return autoclass, jarray
+        raise PickerUnavailable(
+            f'无法打开文件选择器（jnius 不可用）：{exc.__class__.__name__}: {exc}'
+        ) from exc
+    return autoclass
 
 
 def _get_activity() -> Any:
@@ -147,7 +149,7 @@ def _cleanup_cache(activity: Any) -> None:
             continue
 
 
-def _copy_uri(activity: Any, uri: Any, autoclass: Any, jarray: Any) -> Dict[str, Any]:
+def _copy_uri(activity: Any, uri: Any, autoclass: Any) -> Dict[str, Any]:
     resolver = activity.getContentResolver()
     name, reported_size = _query_metadata(resolver, uri, autoclass)
     target = _cache_dir(activity) / f'{uuid.uuid4().hex[:8]}_{_sanitize(name)}'
@@ -164,7 +166,9 @@ def _copy_uri(activity: Any, uri: Any, autoclass: Any, jarray: Any) -> Dict[str,
             Files.copy(stream, Paths.get(str(target)), StandardCopyOption.REPLACE_EXISTING)
             written = target.stat().st_size if target.exists() else 0
         except Exception:
-            buffer = jarray('b')(_COPY_CHUNK_SIZE)
+            # 不依赖 jarray（部分 pyjnius 版本不导出它），直接用 Java 字节数组类型
+            ByteArray = autoclass('[B')
+            buffer = ByteArray(_COPY_CHUNK_SIZE)
             with open(target, 'wb') as handle:
                 while True:
                     count = stream.read(buffer)
@@ -185,7 +189,7 @@ def _copy_uri(activity: Any, uri: Any, autoclass: Any, jarray: Any) -> Dict[str,
 
 def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
     """拉起系统文件选择器，返回 [{'path', 'name', 'size'}, ...]。"""
-    autoclass, jarray = _load_jnius()
+    autoclass = _load_jnius()
     activity = _get_activity()
 
     from android import activity as android_activity  # type: ignore
@@ -219,7 +223,9 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
 
         chooser = Intent.createChooser(intent, '选择文件')
         try:
-            alternates = jarray('android.content.Intent', [get_content])
+            IntentArray = autoclass('[Landroid/content/Intent;')
+            alternates = IntentArray(1)
+            alternates[0] = get_content
             chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, alternates)
         except Exception:
             # 老设备不支持备选动作时，系统文件选择器本身仍然可用
@@ -252,4 +258,4 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
         raise PickerCancelled('用户取消了文件选择')
 
     _cleanup_cache(activity)
-    return [_copy_uri(activity, uri, autoclass, jarray) for uri in uris]
+    return [_copy_uri(activity, uri, autoclass) for uri in uris]

@@ -1,5 +1,12 @@
 # 更新记录
 
+## V1.0.4 · MoeTransfer
+
+- **修复安卓文件选择器**：真机上 `from jnius import jarray` 导入失败（当前
+  pyjnius 不导出它），点「选择文件」只弹「当前环境缺少 jnius」。改为用
+  `autoclass('[Landroid/content/Intent;')` / `autoclass('[B')` 创建 Java 数组，
+  并把底层异常文本带进提示，便于定位。
+
 ## V1.0.3 · MoeTransfer
 
 - **检查更新地址**：之前是拿 `github.com` 直接替换成 `api.github.com`，少了

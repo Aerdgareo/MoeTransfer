@@ -1,4 +1,4 @@
-# MoeTransfer（V1.0.0）
+# MoeTransfer（V1.0.1）
 
 同一个 WiFi 下，手机和电脑之间传文件、传笔记。不用登录，不需要服务器，数据不出局域网。
 
@@ -114,9 +114,9 @@ tests/                                      接口测试与双端联调测试
 产物文件名带版本号，版本从 `backend/config.py` 的 `APP_VERSION` 取（`scripts/get_version.py` 负责读）：
 
 ```
-MoeTransfer-1.0.0-windows-x64.exe
-MoeTransfer-1.0.0-linux-x64.tar.gz
-MoeTransfer-1.0.0-android-arm64-v8a.apk
+MoeTransfer-1.0.1-windows-x64.exe
+MoeTransfer-1.0.1-linux-x64.tar.gz
+MoeTransfer-1.0.1-android-arm64-v8a.apk
 ```
 
 本地打完想改名的话，跑一下 `python scripts/get_version.py` 拿到版本号再拼。

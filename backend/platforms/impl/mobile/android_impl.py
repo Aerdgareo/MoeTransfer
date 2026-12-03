@@ -61,6 +61,42 @@ def _activity() -> Optional[object]:
         return None
 
 
+def request_storage_permissions(callback: Optional[Callable[..., None]] = None) -> bool:
+    """申请外部存储权限。
+
+    Android 9 上读写 /storage/emulated/0 需要运行时授权。buildozer 只在 manifest
+    里声明权限，不会自动弹窗；不主动申请的话收件目录会静默退回应用私有目录。
+    返回 True 表示已经全部 granted，False 表示弹了窗、不支持或暂时没授权。
+    """
+    try:
+        from android.permissions import Permission, check_permission, request_permissions  # type: ignore
+    except Exception:
+        return False
+
+    needed = [Permission.READ_EXTERNAL_STORAGE, Permission.WRITE_EXTERNAL_STORAGE]
+    try:
+        missing = [item for item in needed if not check_permission(item)]
+    except Exception:
+        missing = list(needed)
+    if not missing:
+        return True
+
+    try:
+        if callback is not None:
+            request_permissions(missing, callback)
+        else:
+            request_permissions(missing)
+    except TypeError:
+        # 老版 p4a 的 request_permissions 不支持 callback
+        try:
+            request_permissions(missing)
+        except Exception:
+            return False
+    except Exception:
+        return False
+    return False
+
+
 def _get_package_name() -> Optional[str]:
     """当前应用的包名；无法判定返回 None"""
     if 'package' in _dir_cache:
@@ -264,7 +300,9 @@ class AndroidService(PlatformService):
         pass
 
     def start_prepare(self) -> None:
-        pass
+        # 建窗口之前先弹权限框：授权完成后 lazy_initialize 才会去解析收件目录，
+        # 这样首次安装就能用 /storage/emulated/0/MoeTransfer 而不是私有目录。
+        request_storage_permissions()
 
     def start_keyboard(self) -> None:
         pass

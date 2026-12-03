@@ -1,0 +1,237 @@
+"""Android 端文件选择（Storage Access Framework）。
+
+Android 自带的 WebView 不实现 ``WebChromeClient.onShowFileChooser``，页面里的
+``<input type="file">`` 点了不会弹系统选择器，所以安卓端要走原生 SAF：
+
+    Intent.ACTION_OPEN_DOCUMENT → 系统文件选择器 → ContentResolver 复制 content://
+    到应用缓存 → 得到普通文件路径，交给 store.save_stream 入库。
+
+SAF 不需要存储权限，也绕开了分区存储限制。本模块只在 Android 上被调用。
+"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+REQUEST_CODE_PICK_FILES = 0x5A11
+_CACHE_SUBDIR = 'picked_files'
+_COPY_CHUNK_SIZE = 256 * 1024
+_CACHE_TTL_SECONDS = 2 * 24 * 3600
+
+
+class PickerCancelled(Exception):
+    """用户取消了选择。"""
+
+
+class PickerUnavailable(Exception):
+    """当前环境无法拉起系统文件选择器。"""
+
+
+class PickerError(Exception):
+    """选到了文件但处理失败。"""
+
+
+def _load_jnius() -> tuple:
+    try:
+        from jnius import autoclass, jarray  # type: ignore
+    except Exception as exc:
+        raise PickerUnavailable('当前环境缺少 jnius，无法打开文件选择器') from exc
+    return autoclass, jarray
+
+
+def _get_activity() -> Any:
+    from jnius import autoclass  # type: ignore
+
+    try:
+        activity = autoclass('org.kivy.android.PythonActivity').mActivity
+    except Exception as exc:
+        raise PickerUnavailable('无法唤起系统文件选择器') from exc
+    if activity is None:
+        raise PickerUnavailable('无法唤起系统文件选择器')
+    return activity
+
+
+def _run_on_ui_thread(func: Any) -> None:
+    try:
+        from android.runnable import run_on_ui_thread  # type: ignore
+    except Exception:
+        func()
+        return
+    run_on_ui_thread(func)()
+
+
+def _sanitize(name: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]', '_', str(name or 'file')).strip(' .')
+    return cleaned[:120] or 'file'
+
+
+def _collect_uris(data: Any) -> List[Any]:
+    uris: List[Any] = []
+    if data is None:
+        return uris
+    try:
+        clip = data.getClipData()
+    except Exception:
+        clip = None
+    if clip is not None:
+        try:
+            for index in range(clip.getItemCount()):
+                uri = clip.getItemAt(index).getUri()
+                if uri is not None:
+                    uris.append(uri)
+        except Exception:
+            uris = []
+    if not uris:
+        try:
+            uri = data.getData()
+        except Exception:
+            uri = None
+        if uri is not None:
+            uris.append(uri)
+    return uris
+
+
+def _query_metadata(resolver: Any, uri: Any, autoclass: Any) -> tuple:
+    name: Optional[str] = None
+    size = 0
+    OpenableColumns = autoclass('android.provider.OpenableColumns')
+    cursor = None
+    try:
+        cursor = resolver.query(uri, None, None, None, None)
+        if cursor is not None and cursor.moveToFirst():
+            name_index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if name_index >= 0 and not cursor.isNull(name_index):
+                name = cursor.getString(name_index)
+            size_index = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if size_index >= 0 and not cursor.isNull(size_index):
+                size = int(cursor.getLong(size_index))
+    except Exception:
+        pass
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+    if not name:
+        raw = str(uri)
+        tail = raw.rsplit('/', 1)[-1].rsplit(':', 1)[-1]
+        name = tail if tail and tail != raw else 'file'
+    return name, size
+
+
+def _cache_dir(activity: Any) -> Path:
+    root = Path(str(activity.getCacheDir().getAbsolutePath())) / _CACHE_SUBDIR
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _cleanup_cache(activity: Any) -> None:
+    try:
+        directory = _cache_dir(activity)
+    except Exception:
+        return
+    deadline = time.time() - _CACHE_TTL_SECONDS
+    for entry in directory.iterdir():
+        try:
+            if entry.is_file() and entry.stat().st_mtime < deadline:
+                entry.unlink()
+        except OSError:
+            continue
+
+
+def _copy_uri(activity: Any, uri: Any, autoclass: Any, jarray: Any) -> Dict[str, Any]:
+    resolver = activity.getContentResolver()
+    name, reported_size = _query_metadata(resolver, uri, autoclass)
+    target = _cache_dir(activity) / f'{uuid.uuid4().hex[:8]}_{_sanitize(name)}'
+    stream = resolver.openInputStream(uri)
+    if stream is None:
+        raise PickerError(f'无法读取所选文件：{name}')
+
+    written = 0
+    try:
+        try:
+            Files = autoclass('java.nio.file.Files')
+            Paths = autoclass('java.nio.file.Paths')
+            StandardCopyOption = autoclass('java.nio.file.StandardCopyOption')
+            Files.copy(stream, Paths.get(str(target)), StandardCopyOption.REPLACE_EXISTING)
+            written = target.stat().st_size if target.exists() else 0
+        except Exception:
+            buffer = jarray('b')(_COPY_CHUNK_SIZE)
+            with open(target, 'wb') as handle:
+                while True:
+                    count = stream.read(buffer)
+                    if count is None or count <= 0:
+                        break
+                    handle.write(bytes(value & 0xFF for value in buffer[:count]))
+                    written += int(count)
+    except Exception as exc:
+        raise PickerError(f'复制文件失败：{name}') from exc
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+    return {'path': str(target), 'name': name, 'size': written or reported_size}
+
+
+def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
+    """拉起系统文件选择器，返回 [{'path', 'name', 'size'}, ...]。"""
+    autoclass, jarray = _load_jnius()
+    activity = _get_activity()
+
+    from android import activity as android_activity  # type: ignore
+
+    Intent = autoclass('android.content.Intent')
+    state: Dict[str, Any] = {}
+    done = threading.Event()
+
+    def _on_activity_result(request_code: int, result_code: int, intent: Any) -> None:
+        if request_code != REQUEST_CODE_PICK_FILES:
+            return
+        state['result_code'] = result_code
+        state['data'] = intent
+        done.set()
+
+    android_activity.bind(on_activity_result=_on_activity_result)
+    try:
+        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.setType('*/*')
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+        def _launch() -> None:
+            try:
+                activity.startActivityForResult(intent, REQUEST_CODE_PICK_FILES)
+            except Exception as exc:
+                state['error'] = exc
+                done.set()
+
+        _run_on_ui_thread(_launch)
+        if not done.wait(timeout):
+            raise PickerError('等待文件选择结果超时')
+    finally:
+        try:
+            android_activity.unbind(on_activity_result=_on_activity_result)
+        except Exception:
+            pass
+
+    if state.get('error') is not None:
+        raise PickerUnavailable('无法唤起系统文件选择器')
+
+    if state.get('result_code') != -1:
+        raise PickerCancelled('用户取消了文件选择')
+
+    uris = _collect_uris(state.get('data'))
+    if not uris:
+        raise PickerCancelled('用户取消了文件选择')
+
+    _cleanup_cache(activity)
+    return [_copy_uri(activity, uri, autoclass, jarray) for uri in uris]

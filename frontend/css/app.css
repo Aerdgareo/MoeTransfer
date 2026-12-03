@@ -232,7 +232,11 @@ body {
 
 .modal {
     position: fixed;
-    inset: 0;
+    /* 不用 inset 简写：Android 9 自带 WebView 79 不认识它，遮罩会缩到左上角 */
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     background: rgba(12, 14, 18, .5);
     display: flex;
     align-items: center;
@@ -355,7 +359,10 @@ body {
 
 .viewer {
     position: fixed;
-    inset: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     background: rgba(8, 10, 13, .9);
     display: flex;
     align-items: center;

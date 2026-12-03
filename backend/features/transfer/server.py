@@ -147,6 +147,7 @@ class _Handler(BaseHTTPRequestHandler):
                 'data_dir': str(self.store.root),
                 'save_root': storage.describe(self.store.get_setting('save_root'), self.store.root),
                 'can_reveal': platform_label() != 'Android',
+                'can_pick_file': platform_label() == 'Android',
                 'stats': self.store.stats(),
             })
             return
@@ -223,6 +224,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self._error(500, f'保存失败: {exc}')
                 return
             self._json({'ok': True, 'file': record})
+            return
+
+        if path == '/api/pick-file':
+            self._pick_file()
             return
 
         if path == '/api/open-url':
@@ -344,7 +349,8 @@ class _Handler(BaseHTTPRequestHandler):
                 'Accept': 'application/vnd.github+json',
                 'User-Agent': f'{APP_NAME}/{current}',
             })
-            with urllib.request.urlopen(request, timeout=8) as response:
+            with urllib.request.urlopen(request, timeout=8,
+                                        context=_update_ssl_context()) as response:
                 release = _json.loads(response.read().decode('utf-8'))
         except Exception as exc:
             payload['message'] = _friendly_net_error(exc)
@@ -353,6 +359,48 @@ class _Handler(BaseHTTPRequestHandler):
 
         payload.update(_parse_release(release, current, payload['url']))
         self._json(payload)
+
+    def _pick_file(self) -> None:
+        """安卓端拉起系统文件选择器，选完直接入库。
+
+        WebView 自己不实现 file chooser，所以前端的 <input type=file> 在安卓上
+        点了没反应；这里改用 SAF 拿到 content:// 对应的真实文件。
+        """
+        if platform_label() != 'Android':
+            self._error(400, '只有安卓端支持系统文件选择器')
+            return
+
+        try:
+            from backend.platforms.impl.mobile.android_file_picker import (
+                PickerCancelled,
+                pick_files,
+            )
+            picked = pick_files()
+        except PickerCancelled:
+            self._json({'ok': True, 'files': [], 'cancelled': True})
+            return
+        except Exception as exc:
+            self._error(400, str(exc) or str(exc.__class__.__name__))
+            return
+
+        records = []
+        for item in picked:
+            try:
+                with open(item['path'], 'rb') as handle:
+                    record = self.store.save_stream(
+                        handle, item['name'], size=item.get('size', 0), peer=''
+                    )
+                records.append(record)
+            except Exception as exc:
+                self._error(500, f'保存所选文件失败：{exc}')
+                return
+            finally:
+                try:
+                    os.unlink(item['path'])
+                except OSError:
+                    pass
+
+        self._json({'ok': True, 'files': records})
 
     def _reveal_data_dir(self) -> None:
         """在文件管理器里打开数据目录。
@@ -540,10 +588,30 @@ def _version_parts(value: str) -> tuple:
     return tuple(int(n) for n in numbers[:3]) or (0,)
 
 
+def _update_ssl_context() -> Any:
+    """给检查更新用的 TLS 上下文。
+
+    Android 上 Python 找不到系统 CA 证书，直接 urlopen 会报
+    CERTIFICATE_VERIFY_FAILED；p4a 打包时已带 certifi，优先用它。
+    """
+    import ssl
+    try:
+        import certifi  # type: ignore
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        pass
+    try:
+        return ssl.create_default_context(capath='/system/etc/security/cacerts')
+    except Exception:
+        return ssl.create_default_context()
+
+
 def _friendly_net_error(exc: Exception) -> str:
     """把网络异常翻译成人能看懂的一句话"""
     text = str(exc) or exc.__class__.__name__
     lowered = text.lower()
+    if 'certificate' in lowered or 'ssl' in lowered or 'cert_verify' in lowered:
+        return '证书校验失败，无法确认 GitHub 站点，请稍后重试'
     if 'timed out' in lowered or 'timeout' in lowered:
         return '连接 GitHub 超时，稍后再试'
     if 'getaddrinfo' in lowered or 'name or service' in lowered or 'temporary failure' in lowered:

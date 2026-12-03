@@ -127,6 +127,26 @@ def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
         backend_logger.info(f'服务地址 http://{local_ip()}:{server.port}/')
 
         from backend.features.transfer import storage
+
+        if is_mobile_platform():
+            # 权限框可能在服务起来之后才点完，授权成功时把之前回退到私有目录的
+            # 设置改回默认位置，避免用户必须重启一次才生效。
+            from backend.platforms.impl.mobile.android_impl import request_storage_permissions
+
+            def _on_storage_permission(_permissions: Any, grants: Any) -> None:
+                try:
+                    if not grants or not all(grants):
+                        return
+                    if store.get_setting('save_root') != storage.PRIVATE_MARK:
+                        return
+                    store.set_setting('save_root', '')
+                    root = storage.ensure_layout(store.save_root())
+                    backend_logger.info(f'授权后收件目录切换为: {root}')
+                except Exception as exc:
+                    backend_logger.warning(f'授权后切换收件目录失败: {exc}')
+
+            request_storage_permissions(_on_storage_permission)
+
         try:
             # 把收件目录和分类子目录一次建好，用户打开时能直接看到结构
             save_root = storage.ensure_layout(store.save_root())

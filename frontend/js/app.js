@@ -448,6 +448,22 @@ async function uploadFiles(fileList) {
     }
 }
 
+async function pickFilesFromAndroid() {
+    const btn = $('#btn-pick');
+    btn.disabled = true;
+    try {
+        // 安卓 WebView 不支持 <input type=file>，走后端 SAF 选择器，选完直接入库
+        const data = await api('/api/pick-file', { method: 'POST' });
+        if (data.cancelled || !data.files || data.files.length === 0) return;
+        await loadFiles();
+        toast(`已保存 ${data.files.length} 个文件到本机`, 'ok');
+    } catch (err) {
+        toast(err.message, 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 async function onFileAction(id, act) {
     if (act === 'send') {
         try {
@@ -716,7 +732,13 @@ function bindEvents() {
         }
     });
 
-    $('#btn-pick').addEventListener('click', () => $('#file-input').click());
+    $('#btn-pick').addEventListener('click', () => {
+        if (state.info && state.info.can_pick_file) {
+            pickFilesFromAndroid();
+            return;
+        }
+        $('#file-input').click();
+    });
     $('#file-input').addEventListener('change', (event) => {
         uploadFiles(Array.from(event.target.files || []));
         event.target.value = '';

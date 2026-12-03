@@ -1,5 +1,20 @@
 # 更新记录
 
+## V1.0.1 · MoeTransfer
+
+真机（Android 9 / WebView 79）实测后的修复：
+
+- **弹窗遮罩**：CSS `inset: 0` 简写在 WebView 79 上不被识别，笔记全文、设置、
+  图片查看器的遮罩缩在左上角。改成 `top/right/bottom/left` 四边显式定位。
+- **安卓收件目录**：buildozer 只在 manifest 里声明存储权限，不会自动弹运行时
+  授权。首次安装因此静默退回应用私有目录；现在启动前主动申请，授权后自动把
+  回退的设置改回 `/storage/emulated/0/MoeTransfer`。
+- **检查更新**：Android 上 Python 找不到 CA 证书，报 `CERTIFICATE_VERIFY_FAILED`。
+  改用打包自带的 certifi 构造 TLS 上下文，并把证书错误翻译成可读提示。
+- **安卓选文件**：系统 WebView 没实现 `onShowFileChooser`，「选择文件」点了没
+  反应。新增 `/api/pick-file`，走 SAF（`ACTION_OPEN_DOCUMENT`）选文件、复制到
+  缓存后直接入库；不需要存储权限。
+
 ## V1.0.0 · MoeTransfer
 
 MoeTransfer 的第一个版本。

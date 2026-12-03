@@ -1,5 +1,12 @@
 # 更新记录
 
+## V1.0.2 · MoeTransfer
+
+- **安卓选文件可用第三方文件管理器**：`ACTION_OPEN_DOCUMENT`（SAF）与
+  `ACTION_GET_CONTENT` 一起放进 chooser。前者覆盖系统文档与云盘，后者覆盖只实现
+  了自己的文件选择器、不响应 SAF 的第三方文件管理 app；选中的 `content://` 一样
+  复制到缓存后入库。
+
 ## V1.0.1 · MoeTransfer
 
 真机（Android 9 / WebView 79）实测后的修复：

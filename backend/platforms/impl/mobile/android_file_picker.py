@@ -3,10 +3,12 @@
 Android 自带的 WebView 不实现 ``WebChromeClient.onShowFileChooser``，页面里的
 ``<input type="file">`` 点了不会弹系统选择器，所以安卓端要走原生 SAF：
 
-    Intent.ACTION_OPEN_DOCUMENT → 系统文件选择器 → ContentResolver 复制 content://
-    到应用缓存 → 得到普通文件路径，交给 store.save_stream 入库。
+    Intent.createChooser(ACTION_OPEN_DOCUMENT + ACTION_GET_CONTENT) → 系统或第三方
+    文件管理器 → ContentResolver 复制 content:// 到应用缓存 → 得到普通文件路径，
+    交给 store.save_stream 入库。
 
-SAF 不需要存储权限，也绕开了分区存储限制。本模块只在 Android 上被调用。
+SAF 不需要存储权限，也绕开了分区存储限制；把 GET_CONTENT 作为备选动作放进
+chooser，是为了让只响应它的第三方文件管理器也能被选中。本模块只在 Android 上被调用。
 """
 from __future__ import annotations
 
@@ -201,15 +203,31 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
 
     android_activity.bind(on_activity_result=_on_activity_result)
     try:
+        # 主选项用 SAF；再把 ACTION_GET_CONTENT 作为备选动作塞进 chooser，
+        # 这样第三方文件管理器（它们通常只响应 GET_CONTENT）也能出现在列表里。
         intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
         intent.addCategory(Intent.CATEGORY_OPENABLE)
         intent.setType('*/*')
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
+        get_content = Intent(Intent.ACTION_GET_CONTENT)
+        get_content.addCategory(Intent.CATEGORY_OPENABLE)
+        get_content.setType('*/*')
+        get_content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
+        get_content.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+        chooser = Intent.createChooser(intent, '选择文件')
+        try:
+            alternates = jarray('android.content.Intent', [get_content])
+            chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, alternates)
+        except Exception:
+            # 老设备不支持备选动作时，系统文件选择器本身仍然可用
+            pass
+
         def _launch() -> None:
             try:
-                activity.startActivityForResult(intent, REQUEST_CODE_PICK_FILES)
+                activity.startActivityForResult(chooser, REQUEST_CODE_PICK_FILES)
             except Exception as exc:
                 state['error'] = exc
                 done.set()

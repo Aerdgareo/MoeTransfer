@@ -1,5 +1,14 @@
 # 更新记录
 
+## V1.0.5 · MoeTransfer
+
+- **APK 覆盖安装（真正修复）**：V1.0.3 尝试把固定 debug key 复制到
+  `$HOME/.android/`，但 buildozer 沙箱不认这个路径，实测 v1.0.1 / v1.0.3 /
+  v1.0.4 三个包的签名指纹各不相同，升级仍需卸载。现在构建完成后用
+  `apksigner` 对产物显式重签成仓库固定 key（指纹 `922e757a…`），从本版起版本间
+  可直接覆盖安装。注意：V1.0.4 及更早版本用的是临时 key，首次升级到 V1.0.5
+  仍需卸载一次旧版。
+
 ## V1.0.4 · MoeTransfer
 
 - **修复安卓文件选择器**：真机上 `from jnius import jarray` 导入失败（当前
@@ -12,9 +21,9 @@
 - **检查更新地址**：之前是拿 `github.com` 直接替换成 `api.github.com`，少了
   `/repos/`，所以真机上一直报「还没发布过版本」。现在拼成
   `https://api.github.com/repos/<owner>/<repo>/releases/latest`。
-- **APK 可覆盖安装**：CI 每次用 runner 临时生成的 debug keystore，版本之间签名
-  不一致，用户升级必须卸载。仓库固定一份标准 debug key，构建前复制到
-  `$HOME/.android/debug.keystore`，之后新版本能直接覆盖旧版。
+- **APK 可覆盖安装（首次尝试，未生效）**：CI 每次用 runner 临时生成的 debug
+  keystore，版本之间签名不一致。当时把固定 key 复制到 `$HOME/.android/` 试图
+  解决，但 buildozer 沙箱不认该路径，实际无效；真正的修复在 V1.0.5。
 
 ## V1.0.2 · MoeTransfer
 

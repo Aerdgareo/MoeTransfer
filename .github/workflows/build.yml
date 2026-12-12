@@ -249,7 +249,7 @@ jobs:
 
       - name: 打上版本号
         run: |
-          set -uo pipefail
+          set -euo pipefail
           version=$(python scripts/get_version.py)
           shopt -s nullglob
           apks=(bin/*.apk)
@@ -258,7 +258,21 @@ jobs:
             ls -la bin 2>/dev/null || true
             exit 1
           fi
+          # buildozer android debug 用的是沙箱里的临时 debug key，复制到
+          # $HOME/.android/ 那步在 buildozer 环境下不生效，实测每个版本指纹都不同，
+          # 用户没法覆盖安装。这里在产物上显式重签成仓库固定 key。
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -n "$signer" || { echo "找不到 apksigner"; exit 1; }
           for apk in "${apks[@]}"; do
+            "$signer" sign \
+              --ks scripts/config/debug.keystore \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              "$apk"
+            "$signer" verify --print-certs "$apk" | grep -i 'SHA-256 digest'
             case "$apk" in
               *arm64*) arch=arm64-v8a ;;
               *)       arch=$(basename "$apk" .apk) ;;

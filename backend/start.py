@@ -28,7 +28,10 @@ service = get_platform_service()
 backend_logger = service.backend_logger()
 
 # 默认端口。被占用时服务端会自动往后找，实际端口以服务返回为准。
-DEFAULT_PORT = 8787
+# 不用 8787：Windows 上它可能落在系统保留端口段（如 Hyper-V/WSL 保留的
+# 8714-8813），bind() 会抛 WinError 10013，而往后试的 8788~8792 同样在保留段，
+# 整个自动避让机制失效，表现为界面能开但所有 API 都连不上。换到保留段之外。
+DEFAULT_PORT = 18887
 
 LOADING_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>

@@ -1,5 +1,18 @@
 # 更新记录
 
+## V1.0.6 · MoeTransfer
+
+- **电脑版服务起不来的根因修复**：默认 HTTP 端口 8787 在部分 Windows 上落在
+  系统保留端口段（如 Hyper-V/WSL 保留的 8714-8813），`bind()` 抛
+  `WinError 10013`；原本「被占用就往后试 5 个」的容错全部落在同一保留段内而失效。
+  表现为窗口能显示加载页、但保存笔记/发送/选文件全部连不上后端。默认端口改为
+  18887（保留段之外）。发现端口是 UDP 且未在保留段，保持不变。
+- **安卓「选择文件」报错修复**：`pick_files()` 在 HTTP 服务线程里 import
+  `android.activity` 并 `bind(on_activity_result=...)`，该模块加载时会创建引用
+  `PythonActivity$ActivityResultListener` 的 Java 代理；子线程 JNIEnv 没 attach 到
+  app ClassLoader，报 `ClassNotFoundException`。现在把 import / bind / autoclass /
+  startActivityForResult 全部放到 UI 线程，HTTP 线程只等待结果。
+
 ## V1.0.5 · MoeTransfer
 
 - **APK 覆盖安装（真正修复）**：V1.0.3 尝试把固定 debug key 复制到

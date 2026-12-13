@@ -188,13 +188,16 @@ def _copy_uri(activity: Any, uri: Any, autoclass: Any) -> Dict[str, Any]:
 
 
 def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
-    """拉起系统文件选择器，返回 [{'path', 'name', 'size'}, ...]。"""
-    autoclass = _load_jnius()
-    activity = _get_activity()
+    """拉起系统文件选择器，返回 [{'path', 'name', 'size'}, ...]。
 
-    from android import activity as android_activity  # type: ignore
-
-    Intent = autoclass('android.content.Intent')
+    本函数由 HTTP 服务线程调用。pyjnius/android.activity 的所有 JNI 操作都必须
+    在主线程执行：android.activity 模块在 import 时就会 autoclass
+    PythonActivity 并定义引用 `PythonActivity$ActivityResultListener` 的 Java
+    代理类，而子线程的 JNIEnv 没 attach 到 app ClassLoader，会抛
+    ClassNotFoundException（真机上表现为「选择文件」弹这个错误）。因此把
+    import / bind / autoclass / startActivityForResult 全部塞进 UI 线程，
+    HTTP 线程只负责等待结果事件。
+    """
     state: Dict[str, Any] = {}
     done = threading.Event()
 
@@ -205,50 +208,69 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
         state['data'] = intent
         done.set()
 
-    android_activity.bind(on_activity_result=_on_activity_result)
-    try:
-        # 主选项用 SAF；再把 ACTION_GET_CONTENT 作为备选动作塞进 chooser，
-        # 这样第三方文件管理器（它们通常只响应 GET_CONTENT）也能出现在列表里。
-        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        intent.addCategory(Intent.CATEGORY_OPENABLE)
-        intent.setType('*/*')
-        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-
-        get_content = Intent(Intent.ACTION_GET_CONTENT)
-        get_content.addCategory(Intent.CATEGORY_OPENABLE)
-        get_content.setType('*/*')
-        get_content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
-        get_content.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-
-        chooser = Intent.createChooser(intent, '选择文件')
+    def _prepare_and_launch() -> None:
+        """在 UI 线程里完成全部 JNI 操作。"""
         try:
-            IntentArray = autoclass('[Landroid/content/Intent;')
-            alternates = IntentArray(1)
-            alternates[0] = get_content
-            chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, alternates)
-        except Exception:
-            # 老设备不支持备选动作时，系统文件选择器本身仍然可用
-            pass
+            autoclass = _load_jnius()
+            activity = _get_activity()
 
-        def _launch() -> None:
+            # 必须在 UI 线程 import：模块级会 autoclass PythonActivity 并
+            # 创建 PythonJavaClass 代理，子线程没有 app ClassLoader 会失败。
+            from android import activity as android_activity  # type: ignore
+
+            Intent = autoclass('android.content.Intent')
+
+            # 主选项用 SAF；再把 ACTION_GET_CONTENT 作为备选动作塞进 chooser，
+            # 这样第三方文件管理器（它们通常只响应 GET_CONTENT）也能出现在列表里。
+            intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            intent.addCategory(Intent.CATEGORY_OPENABLE)
+            intent.setType('*/*')
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+            get_content = Intent(Intent.ACTION_GET_CONTENT)
+            get_content.addCategory(Intent.CATEGORY_OPENABLE)
+            get_content.setType('*/*')
+            get_content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
+            get_content.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+            chooser = Intent.createChooser(intent, '选择文件')
             try:
-                activity.startActivityForResult(chooser, REQUEST_CODE_PICK_FILES)
-            except Exception as exc:
-                state['error'] = exc
-                done.set()
+                IntentArray = autoclass('[Landroid/content/Intent;')
+                alternates = IntentArray(1)
+                alternates[0] = get_content
+                chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, alternates)
+            except Exception:
+                # 老设备不支持备选动作时，系统文件选择器本身仍然可用
+                pass
 
-        _run_on_ui_thread(_launch)
-        if not done.wait(timeout):
-            raise PickerError('等待文件选择结果超时')
-    finally:
-        try:
-            android_activity.unbind(on_activity_result=_on_activity_result)
-        except Exception:
-            pass
+            android_activity.bind(on_activity_result=_on_activity_result)
+            state['android_activity'] = android_activity
+            state['activity'] = activity
+            state['autoclass'] = autoclass
+
+            activity.startActivityForResult(chooser, REQUEST_CODE_PICK_FILES)
+        except Exception as exc:
+            state['error'] = exc
+            done.set()
+
+    _run_on_ui_thread(_prepare_and_launch)
+    if not done.wait(timeout):
+        raise PickerError('等待文件选择结果超时')
+
+    # 解绑也在 UI 线程完成，避免同样的 JNI 线程问题。
+    android_activity = state.get('android_activity')
+    if android_activity is not None:
+        def _unbind() -> None:
+            try:
+                android_activity.unbind(on_activity_result=_on_activity_result)
+            except Exception:
+                pass
+        _run_on_ui_thread(_unbind)
 
     if state.get('error') is not None:
-        raise PickerUnavailable('无法唤起系统文件选择器')
+        exc = state['error']
+        raise PickerUnavailable(f'无法唤起系统文件选择器：{exc}')
 
     if state.get('result_code') != -1:
         raise PickerCancelled('用户取消了文件选择')
@@ -257,5 +279,7 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
     if not uris:
         raise PickerCancelled('用户取消了文件选择')
 
+    activity = state['activity']
+    autoclass = state['autoclass']
     _cleanup_cache(activity)
     return [_copy_uri(activity, uri, autoclass) for uri in uris]

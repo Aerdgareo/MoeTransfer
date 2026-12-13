@@ -220,36 +220,28 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
 
             Intent = autoclass('android.content.Intent')
 
-            # 主选项用 SAF；再把 ACTION_GET_CONTENT 作为备选动作塞进 chooser，
-            # 这样第三方文件管理器（它们通常只响应 GET_CONTENT）也能出现在列表里。
-            intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            # 用 ACTION_GET_CONTENT 直接拉起：它本身就会弹出一个应用选择列表，
+            # 系统文件管理器和所有声明了该 intent 的第三方文件管理器都会出现，
+            # 正是「支持用其他文件管理 app 选择」要的效果。
+            #
+            # 之前用 ACTION_OPEN_DOCUMENT + Intent.createChooser(intent, '选择文件')
+            # 把 GET_CONTENT 塞进 EXTRA_ALTERNATE_INTENTS，但 createChooser 的第二
+            # 参数签名是 CharSequence，pyjnius 不把 Python str 转过去，真机报
+            # No static methods called createChooser matching your arguments。
+            # 手动 ACTION_CHOOSER 又涉及 Parcelable / Intent[] 重载，同样易踩坑。
+            # GET_CONTENT 单一路径最稳，选中的 content:// 一样走 ContentResolver 复制。
+            intent = Intent(Intent.ACTION_GET_CONTENT)
             intent.addCategory(Intent.CATEGORY_OPENABLE)
             intent.setType('*/*')
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-
-            get_content = Intent(Intent.ACTION_GET_CONTENT)
-            get_content.addCategory(Intent.CATEGORY_OPENABLE)
-            get_content.setType('*/*')
-            get_content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
-            get_content.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-
-            chooser = Intent.createChooser(intent, '选择文件')
-            try:
-                IntentArray = autoclass('[Landroid/content/Intent;')
-                alternates = IntentArray(1)
-                alternates[0] = get_content
-                chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, alternates)
-            except Exception:
-                # 老设备不支持备选动作时，系统文件选择器本身仍然可用
-                pass
 
             android_activity.bind(on_activity_result=_on_activity_result)
             state['android_activity'] = android_activity
             state['activity'] = activity
             state['autoclass'] = autoclass
 
-            activity.startActivityForResult(chooser, REQUEST_CODE_PICK_FILES)
+            activity.startActivityForResult(intent, REQUEST_CODE_PICK_FILES)
         except Exception as exc:
             state['error'] = exc
             done.set()

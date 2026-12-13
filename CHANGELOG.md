@@ -1,5 +1,14 @@
 # 更新记录
 
+## V1.0.7 · MoeTransfer
+
+- **安卓「选择文件」二次修复**：V1.0.6 把 JNI 操作移到 UI 线程后，真机又暴露
+  `Intent.createChooser(intent, '选择文件')` 的第二参数是 `CharSequence`，pyjnius
+  不把 Python str 转过去，报 `No static methods called createChooser matching
+  your arguments`。改为直接用 `ACTION_GET_CONTENT` 拉起——它本身就会弹出应用选择
+  列表，系统文件管理器和第三方文件管理器都可选，且完全绕开 chooser 的重载问题。
+  选中的 `content://` 仍走 ContentResolver 复制到缓存后入库。
+
 ## V1.0.6 · MoeTransfer
 
 - **电脑版服务起不来的根因修复**：默认 HTTP 端口 8787 在部分 Windows 上落在

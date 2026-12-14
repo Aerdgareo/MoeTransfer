@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 import webview
 
-from backend.config import APP_VERSION
+from backend.config import APP_VERSION, DEFAULT_HTTP_PORT
 from backend.features.transfer import TransferServer, TransferStore
 from backend.features.transfer.discovery import local_ip
 from backend.platforms.core.factory import get_platform_service, is_mobile_platform
@@ -31,8 +31,9 @@ backend_logger = service.backend_logger()
 # 不用 8787：Windows 上它可能落在系统保留端口段（如 Hyper-V/WSL 保留的
 # 8714-8813），bind() 会抛 WinError 10013，而往后试的 8788~8792 同样在保留段，
 # 整个自动避让机制失效，表现为界面能开但所有 API 都连不上。换到保留段之外。
-DEFAULT_PORT = 18887
+DEFAULT_PORT = DEFAULT_HTTP_PORT
 
+# 兜底加载页：读不到启动图时用它，保证窗口任何情况下都不是白屏
 LOADING_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
 body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
@@ -42,6 +43,33 @@ background:#16181c;color:#9aa1ab;font:14px -apple-system,"Segoe UI","Microsoft Y
 margin:0 auto 14px;animation:r .9s linear infinite}
 @keyframes r{to{transform:rotate(360deg)}}
 </style></head><body><div class="box"><div class="spin"></div><div>正在启动 MoeTransfer…</div></div></body></html>"""
+
+
+def loading_html() -> str:
+    """桌面端加载页：显示与安卓一致的启动图。
+
+    用 base64 内嵌而不是 file:// 引用，避免打包后相对路径和 WebView 的
+    base URL 差异导致图片加载不出来；图只有几十 KB，内嵌代价可以忽略。
+    """
+    try:
+        import base64
+
+        image = code_dir() / 'frontend' / 'assets' / 'splash.jpg'
+        data = base64.b64encode(image.read_bytes()).decode('ascii')
+    except Exception:
+        return LOADING_HTML
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
+background:#fefefe;color:#8b93a1;font:14px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}}
+.box{{text-align:center}}
+.splash{{max-width:min(92vw,520px);max-height:74vh;object-fit:contain;display:block;margin:0 auto 18px}}
+.spin{{width:24px;height:24px;border:3px solid #e6ebf2;border-top-color:#7ba7e8;border-radius:50%;
+margin:0 auto 10px;animation:r .9s linear infinite}}
+@keyframes r{{to{{transform:rotate(360deg)}}}}
+</style></head><body><div class="box">
+<img class="splash" src="data:image/jpeg;base64,{data}" alt="">
+<div class="spin"></div><div>正在启动 MoeTransfer…</div></div></body></html>"""
 
 ERROR_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
@@ -83,7 +111,7 @@ def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
 
     window = webview.create_window(
         'MoeTransfer',
-        html=LOADING_HTML,
+        html=loading_html(),
         **service.get_window_geometry(),
         text_select=True,
         resizable=True,

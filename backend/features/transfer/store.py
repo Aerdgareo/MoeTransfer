@@ -268,11 +268,17 @@ class TransferStore:
             'peer': row['peer'],
         }
 
-    def list_files(self, limit: int = 500) -> List[Dict[str, Any]]:
+    def list_files(self, limit: int = 500,
+                   direction: Optional[str] = None) -> List[Dict[str, Any]]:
+        sql = 'SELECT * FROM files'
+        params: List[Any] = []
+        if direction in ('in', 'out'):
+            sql += ' WHERE direction = ?'
+            params.append(direction)
+        sql += ' ORDER BY created_at DESC LIMIT ?'
+        params.append(limit)
         with self._lock:
-            rows = self._conn.execute(
-                'SELECT * FROM files ORDER BY created_at DESC LIMIT ?', (limit,)
-            ).fetchall()
+            rows = self._conn.execute(sql, params).fetchall()
         return [self._file_row(r) for r in rows]
 
     def save_root(self) -> Path:
@@ -314,7 +320,7 @@ class TransferStore:
         半截文件会被删掉，不会进数据库。
         """
         file_id = new_id()
-        directory = storage.ensure_category_dir(self.save_root(), filename)
+        directory = storage.ensure_category_dir(self.save_root(), filename, direction)
         target = storage.unique_target(directory, filename)
 
         digest = hashlib.sha256()

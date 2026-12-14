@@ -19,16 +19,92 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
-from backend.config import APP_NAME, APP_VERSION, AUTHOR_NAME, AUTHOR_URL, PROJECT_URL
+from backend.config import (APP_NAME, APP_VERSION, AUTHOR_NAME, AUTHOR_URL,
+                            DEFAULT_HTTP_PORT, PROJECT_URL)
 from backend.features.transfer import sender, storage
 from backend.features.transfer.discovery import Discovery, local_ip, platform_label
 from backend.features.transfer.store import TransferStore
 
 API_PREFIX = '/api/'
 DOWNLOAD_CHUNK = 256 * 1024
+
+
+def _browse_roots(store: TransferStore) -> List[Path]:
+    """目录浏览允许到达的根。
+
+    界面上的「选择储存目录」要能一路点到用户想放文件的地方，所以圈定几个
+    合理起点：当前/默认/隐私收件目录、用户主目录（安卓是共享存储根），
+    Windows 再补上其它盘符。
+
+    注意这里只约束「能浏览到哪里」；真正读取文件内容的 /api/browse-file
+    另有一道更严的校验，必须落在储存目录内部。
+    """
+    label = platform_label()
+    desc = storage.describe(store.get_setting('save_root'), store.root)
+    candidates = [desc['path'], desc['default'], desc['private']]
+    if label == 'Android':
+        candidates += ['/storage/emulated/0', '/sdcard', str(store.root)]
+    else:
+        candidates.append(str(Path.home()))
+        if os.name == 'nt':
+            for letter in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
+                candidates.append(letter + ':/')
+    roots: List[Path] = []
+    for raw in candidates:
+        try:
+            path = Path(raw).expanduser().resolve()
+            if path.is_dir() and path not in roots:
+                roots.append(path)
+        except OSError:
+            continue
+    return roots
+
+
+def _within_roots(path: Path, roots: List[Path]) -> bool:
+    for root in roots:
+        try:
+            path.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _root_entries(store: TransferStore, roots: List[Path]) -> List[Dict[str, str]]:
+    """给界面用的起始位置列表，带中文名，避免一眼全是长路径。"""
+    desc = storage.describe(store.get_setting('save_root'), store.root)
+    labels: Dict[str, str] = {}
+    for key, name in (('path', '当前储存目录'), ('default', '默认位置'),
+                      ('private', '本机私有目录')):
+        try:
+            labels[str(Path(desc[key]).resolve())] = name
+        except OSError:
+            continue
+    try:
+        labels[str(Path.home().resolve())] = '用户主目录'
+    except OSError:
+        pass
+
+    entries: List[Dict[str, str]] = []
+    seen = set()
+    for root in roots:
+        key = str(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = labels.get(key)
+        if not name:
+            if platform_label() == 'Android' and key.startswith('/storage/emulated'):
+                name = '手机存储'
+            elif len(key) == 3 and key[1] == ':' and key[2] in '\\/':
+                name = key[0].upper() + ' 盘'
+            else:
+                name = key
+        entries.append({'name': name, 'path': key})
+    return entries
 
 
 class _LimitedReader:
@@ -171,7 +247,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({'ok': True, 'notes': self.store.list_notes(since)})
             return
         if path == '/api/files':
-            self._json({'ok': True, 'files': self.store.list_files()})
+            direction = (query.get('direction') or [None])[0]
+            self._json({'ok': True, 'files': self.store.list_files(direction=direction)})
+            return
+        if path == '/api/browse':
+            self._browse()
+            return
+        if path == '/api/browse-file':
+            self._browse_file()
             return
         if path == '/api/settings':
             setting = self.store.get_setting('save_root')
@@ -217,8 +300,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._error(411, '缺少内容长度')
                 return
             try:
+                # 前端本地上传/选择带 direction=out；对端推过来的不带，默认 in
+                direction = (query.get('direction') or ['in'])[0]
+                if direction not in ('in', 'out'):
+                    direction = 'in'
                 record = self.store.save_stream(
-                    _LimitedReader(self.rfile, length), filename, size=length, peer=peer
+                    _LimitedReader(self.rfile, length), filename, size=length,
+                    direction=direction, peer=peer,
                 )
             except Exception as exc:  # 磁盘满、权限不足等
                 self._error(500, f'保存失败: {exc}')
@@ -372,12 +460,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(400, '只有安卓端支持系统文件选择器')
             return
 
+        data = self._read_json()
+        kind = str(data.get('kind') or '').strip().lower()
+        mime = 'image/*' if kind == 'image' else '*/*'
         try:
             from backend.platforms.impl.mobile.android_file_picker import (
                 PickerCancelled,
                 pick_files,
             )
-            picked = pick_files()
+            picked = pick_files(mime=mime)
         except PickerCancelled:
             self._json({'ok': True, 'files': [], 'cancelled': True})
             return
@@ -390,7 +481,8 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 with open(item['path'], 'rb') as handle:
                     record = self.store.save_stream(
-                        handle, item['name'], size=item.get('size', 0), peer=''
+                        handle, item['name'], size=item.get('size', 0),
+                        direction='out', peer='',
                     )
                 records.append(record)
             except Exception as exc:
@@ -417,7 +509,20 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(400, '移动端无法打开文件夹')
             return
 
-        target = str(self.store.save_root())
+        data = self._read_json()
+        requested = str(data.get('path') or '').strip()
+        root = self.store.save_root().resolve()
+        target = str(root)
+        if requested:
+            try:
+                candidate = Path(requested).expanduser().resolve()
+                candidate.relative_to(root)
+                if not candidate.is_dir():
+                    raise ValueError('not a directory')
+                target = str(candidate)
+            except (OSError, ValueError):
+                self._error(400, '只能打开当前储存目录里的位置')
+                return
         try:
             import subprocess
             import sys
@@ -432,6 +537,97 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(500, f'打开文件夹失败: {exc}')
             return
         self._json({'ok': True, 'path': target})
+
+    def _browse_target(self, raw: str):
+        """把请求里的路径收敛到允许范围；返回 (目标, 根列表)，非法时返回 (False, 根列表)。"""
+        roots = _browse_roots(self.store)
+        if not raw:
+            return None, roots
+        try:
+            target = Path(raw).expanduser().resolve()
+        except (OSError, ValueError):
+            self._error(400, '路径格式不对')
+            return False, roots
+        if not _within_roots(target, roots):
+            self._error(400, '这个位置不在允许浏览的范围内')
+            return False, roots
+        return target, roots
+
+    def _browse(self) -> None:
+        """给「选择储存目录」页面列目录，也用于安卓上查看当前储存目录。
+
+        只列名字和大小，不返回任何文件内容；只允许本机调用。
+        """
+        if self.client_address[0] not in ('127.0.0.1', '::1'):
+            self._error(403, '只允许本机调用')
+            return
+        query = parse_qs(urlparse(self.path).query)
+        raw = unquote((query.get('path') or [''])[0]).strip()
+        target, roots = self._browse_target(raw)
+        if target is False:
+            return
+        entries = _root_entries(self.store, roots)
+        if target is None:
+            self._json({'ok': True, 'path': '', 'parent': '', 'dirs': [],
+                        'files': [], 'roots': entries})
+            return
+        if not target.is_dir():
+            self._error(400, '这不是一个目录')
+            return
+        # 类别目录按 storage 定义的顺序排在前面，其余目录随后按名字排
+        category_order = {name: index for index, name in enumerate(storage.all_categories())}
+        try:
+            children = sorted(
+                target.iterdir(),
+                key=lambda p: (not p.is_dir(),
+                               category_order.get(p.name, len(category_order)),
+                               p.name.lower()),
+            )
+        except OSError as exc:
+            self._error(400, f'读不了这个目录：{exc}')
+            return
+        dirs: List[Dict[str, Any]] = []
+        files: List[Dict[str, Any]] = []
+        for child in children[:1000]:
+            # 符号链接可能指到允许范围外，直接跳过
+            if child.is_symlink():
+                continue
+            try:
+                if child.is_dir():
+                    dirs.append({'name': child.name, 'path': str(child)})
+                elif child.is_file():
+                    files.append({'name': child.name, 'size': child.stat().st_size,
+                                  'path': str(child)})
+            except OSError:
+                continue
+        parent = str(target.parent) if target.parent != target else ''
+        self._json({'ok': True, 'path': str(target), 'parent': parent,
+                    'dirs': dirs, 'files': files, 'roots': entries})
+
+    def _browse_file(self) -> None:
+        """目录浏览页里点文件时使用。
+
+        浏览可以走到盘符根（不然选不到主目录以外的位置），但**读取内容**只
+        允许在储存目录内部，否则这个接口就成了任意文件读取器。
+        """
+        if self.client_address[0] not in ('127.0.0.1', '::1'):
+            self._error(403, '只允许本机调用')
+            return
+        query = parse_qs(urlparse(self.path).query)
+        raw = unquote((query.get('path') or [''])[0]).strip()
+        if not raw:
+            self._error(400, '缺少文件路径')
+            return
+        try:
+            target = Path(raw).expanduser().resolve()
+            target.relative_to(self.store.save_root().resolve())
+        except (OSError, ValueError):
+            self._error(403, '只能查看储存目录里的文件')
+            return
+        if not target.is_file():
+            self._error(404, '文件不存在')
+            return
+        self._send_path(target, target.name)
 
     def _do_send(self) -> None:
         """把本地的文件或笔记推给对端。
@@ -505,8 +701,12 @@ class _Handler(BaseHTTPRequestHandler):
         if not path or not record:
             self._error(404, '文件不存在')
             return
+        self._send_path(path, record['name'])
+
+    def _send_path(self, path: Path, name: str) -> None:
+        """按路径回一个文件，图片内联、其他类型按附件下载。"""
         size = path.stat().st_size
-        ctype = mimetypes.guess_type(record['name'])[0] or 'application/octet-stream'
+        ctype = mimetypes.guess_type(name)[0] or 'application/octet-stream'
         # 图片要能在页面里直接显示，不能按附件处理；其他类型仍走下载
         disposition = 'inline' if ctype.startswith('image/') else 'attachment'
         self.send_response(200)
@@ -514,7 +714,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(size))
         self.send_header(
             'Content-Disposition',
-            f"{disposition}; filename*=UTF-8''" + _quote_filename(record['name']),
+            f"{disposition}; filename*=UTF-8''" + _quote_filename(name),
         )
         self._cors()
         self.end_headers()
@@ -634,7 +834,8 @@ class TransferServer:
     """HTTP 服务的启停封装。"""
 
     def __init__(self, store: TransferStore, static_dir: Optional[Path] = None,
-                 port: int = 8787, version: str = '1.0.0', trust_local: bool = True) -> None:
+                 port: int = DEFAULT_HTTP_PORT, version: str = '1.0.0',
+                 trust_local: bool = True) -> None:
         self.store = store
         self.trust_local = trust_local
         self.static_dir = Path(static_dir) if static_dir else None

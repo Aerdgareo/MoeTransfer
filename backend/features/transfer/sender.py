@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote, urlparse
 
+from backend.config import DEFAULT_HTTP_PORT
+
 SEND_CHUNK = 256 * 1024
 
 
@@ -31,7 +33,7 @@ def parse_target(target: str) -> Tuple[str, int]:
     host = parsed.hostname
     if not host:
         raise SendError(f'目标地址无法解析: {target}')
-    port = parsed.port or 8787
+    port = parsed.port or DEFAULT_HTTP_PORT
     return host, port
 
 

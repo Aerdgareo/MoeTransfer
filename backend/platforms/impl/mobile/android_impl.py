@@ -97,6 +97,40 @@ def request_storage_permissions(callback: Optional[Callable[..., None]] = None) 
     return False
 
 
+_multicast_lock = None
+
+
+def acquire_multicast_lock() -> bool:
+    """持有 WifiManager.MulticastLock，保证设备发现能收到 UDP 广播。
+
+    Android 默认为了省电会过滤掉发给应用的广播/组播包，息屏或切后台后尤其明显，
+    表现就是「附近设备」始终为 0 而电脑端却能看到手机。清单里已声明
+    CHANGE_WIFI_MULTICAST_STATE，但必须运行时 acquire 才生效。锁要留全局引用，
+    否则被 GC 回收后等于没拿。
+    """
+    global _multicast_lock
+    if _multicast_lock is not None:
+        return True
+    try:
+        from jnius import autoclass  # type: ignore
+
+        activity = autoclass('org.kivy.android.PythonActivity').mActivity
+        if activity is None:
+            return False
+        Context = autoclass('android.content.Context')
+        manager = activity.getSystemService(Context.WIFI_SERVICE)
+        if manager is None:
+            return False
+        lock = manager.createMulticastLock('MoeTransferDiscovery')
+        lock.setReferenceCounted(False)
+        lock.acquire()
+        _multicast_lock = lock
+        return True
+    except Exception:
+        # 拿不到不致命：announce 与受限广播仍可能工作
+        return False
+
+
 def _get_package_name() -> Optional[str]:
     """当前应用的包名；无法判定返回 None"""
     if 'package' in _dir_cache:
@@ -303,6 +337,7 @@ class AndroidService(PlatformService):
         # 建窗口之前先弹权限框：授权完成后 lazy_initialize 才会去解析收件目录，
         # 这样首次安装就能用 /storage/emulated/0/MoeTransfer 而不是私有目录。
         request_storage_permissions()
+        acquire_multicast_lock()
 
     def start_keyboard(self) -> None:
         pass

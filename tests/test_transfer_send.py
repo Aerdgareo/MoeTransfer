@@ -20,8 +20,9 @@ sys.path.insert(0, str(SRC))
 from backend.features.transfer.server import TransferServer  # noqa: E402
 from backend.features.transfer.store import TransferStore  # noqa: E402
 
-PORT_A = 18881
-PORT_B = 18887
+# 避开应用默认端口 18887 及其自动避让范围，免得本机开着正式版时测试打错实例
+PORT_A = 18911
+PORT_B = 18912
 
 
 def post(port: int, path: str, payload: dict, headers: dict | None = None) -> tuple[int, dict]:

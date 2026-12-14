@@ -17,6 +17,8 @@ frontend_files = [
     ('frontend/index.html', 'frontend'),
     ('frontend/css', 'frontend/css'),
     ('frontend/js', 'frontend/js'),
+    # 加载页用的启动图在这里；漏了它桌面端只能回退到转圈页
+    ('frontend/assets', 'frontend/assets'),
 ]
 
 data_files = []

@@ -3,12 +3,12 @@
 Android 自带的 WebView 不实现 ``WebChromeClient.onShowFileChooser``，页面里的
 ``<input type="file">`` 点了不会弹系统选择器，所以安卓端要走原生 SAF：
 
-    Intent.createChooser(ACTION_OPEN_DOCUMENT + ACTION_GET_CONTENT) → 系统或第三方
-    文件管理器 → ContentResolver 复制 content:// 到应用缓存 → 得到普通文件路径，
-    交给 store.save_stream 入库。
+    ACTION_GET_CONTENT → 系统或第三方文件管理器/图库 → ContentResolver 复制
+    content:// 到应用缓存 → 得到普通文件路径，交给 store.save_stream 入库。
 
-SAF 不需要存储权限，也绕开了分区存储限制；把 GET_CONTENT 作为备选动作放进
-chooser，是为了让只响应它的第三方文件管理器也能被选中。本模块只在 Android 上被调用。
+GET_CONTENT 天然会弹出应用选择列表，第三方文件管理器也在其中；传 'image/*'
+时系统直接给图片来源，用于笔记的「加图片」。SAF 不需要存储权限，也绕开了
+分区存储限制。本模块只在 Android 上被调用。
 """
 from __future__ import annotations
 
@@ -187,7 +187,7 @@ def _copy_uri(activity: Any, uri: Any, autoclass: Any) -> Dict[str, Any]:
     return {'path': str(target), 'name': name, 'size': written or reported_size}
 
 
-def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
+def pick_files(timeout: float = 180.0, mime: str = '*/*') -> List[Dict[str, Any]]:
     """拉起系统文件选择器，返回 [{'path', 'name', 'size'}, ...]。
 
     本函数由 HTTP 服务线程调用。pyjnius/android.activity 的所有 JNI 操作都必须
@@ -232,7 +232,8 @@ def pick_files(timeout: float = 180.0) -> List[Dict[str, Any]]:
             # GET_CONTENT 单一路径最稳，选中的 content:// 一样走 ContentResolver 复制。
             intent = Intent(Intent.ACTION_GET_CONTENT)
             intent.addCategory(Intent.CATEGORY_OPENABLE)
-            intent.setType('*/*')
+            # 'image/*' 时系统直接给图库/图片来源，用于笔记「加图片」
+            intent.setType(mime or '*/*')
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, True)
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 

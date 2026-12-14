@@ -6,8 +6,9 @@ Android 的应用私有目录用文件管理器根本进不去。
 
 所以：
 
-    根目录 = 用户设置的位置 / 平台默认位置 / 隐私位置（应用私有）
-    子目录 = 按文件类型分的类别，避免所有东西糊在一个文件夹里
+    根目录   = 用户设置的位置 / 平台默认位置 / 隐私位置（应用私有）
+    一级子目录 = 按方向分（收到的文件 / 本机的文件），避免收发混在一起
+    二级子目录 = 按文件类型分的类别，避免所有东西糊在一个文件夹里
 
 设置里存的是字符串，三种取值：
 
@@ -48,7 +49,17 @@ CATEGORY_RULES: List[Tuple[str, set]] = [
 
 OTHER_CATEGORY = '其他'
 
+# 方向分类：本机选来要发送的文件和对端发来的文件不能糊在一个目录里。
+# 目录名用中文，用户在文件管理器里一眼能看懂。
+DIRECTION_DIRS = {'in': '收到的文件', 'out': '本机的文件'}
+
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def direction_dir(save_root: Path, direction: str) -> Path:
+    """该方向对应的目录（不创建）"""
+    label = DIRECTION_DIRS.get(direction, DIRECTION_DIRS['in'])
+    return Path(save_root) / label
 
 
 def category_for(filename: str) -> str:
@@ -68,15 +79,18 @@ def all_categories() -> List[str]:
 
 
 def ensure_layout(save_root: Path) -> Path:
-    """把收件目录和全部子目录一次建好。
+    """把「收到的文件 / 本机的文件」以及各自的类型子目录一次建好。
 
     子目录按需创建会导致用户打开目录时看不到「视频」之类的空文件夹，误以为
     分类没做。启动时就摆好结构，用户一眼能看明白文件会被放到哪。
     """
     root = Path(save_root)
     root.mkdir(parents=True, exist_ok=True)
-    for name in all_categories():
-        (root / name).mkdir(parents=True, exist_ok=True)
+    for label in DIRECTION_DIRS.values():
+        direction = root / label
+        direction.mkdir(parents=True, exist_ok=True)
+        for name in all_categories():
+            (direction / name).mkdir(parents=True, exist_ok=True)
     return root
 
 
@@ -166,9 +180,9 @@ def unique_target(directory: Path, filename: str) -> Path:
     return candidate
 
 
-def ensure_category_dir(save_root: Path, filename: str) -> Path:
-    """返回该文件应落的目录，按需创建"""
-    directory = Path(save_root) / category_for(filename)
+def ensure_category_dir(save_root: Path, filename: str, direction: str = 'in') -> Path:
+    """返回该文件应落的目录（方向目录 / 类型目录），按需创建"""
+    directory = direction_dir(save_root, direction) / category_for(filename)
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 
@@ -182,4 +196,7 @@ def describe(save_root_setting: str, data_root: Path) -> Dict[str, str]:
         'default': str(default_root(data_root)),
         'private': str(private_root(data_root)),
         'categories': all_categories(),
+        'direction_dirs': {
+            key: str(Path(root) / label) for key, label in DIRECTION_DIRS.items()
+        },
     }

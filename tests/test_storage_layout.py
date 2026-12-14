@@ -48,13 +48,17 @@ def main() -> None:
     assert third.name == '截图 (2).png', third.name
     print('PASS 同名文件自动追加序号，不覆盖已有文件')
 
-    # 2.5 目录结构一次建好，用户打开就能看到全部类别
+    # 2.5 目录结构一次建好：先按收发方向分，每个方向下再按类型分
     layout_root = Path(tempfile.mkdtemp(prefix='layout_')) / 'MoeTransfer'
     storage.ensure_layout(layout_root)
     created = sorted(p.name for p in layout_root.iterdir() if p.is_dir())
-    assert created == sorted(storage.all_categories()), created
-    assert '视频' in created and len(created) == 7, created
-    print(f'PASS 启动即建好 {len(created)} 个分类子目录（含「视频」）')
+    assert created == sorted(storage.DIRECTION_DIRS.values()), created
+    assert '收到的文件' in created and '本机的文件' in created, created
+    for label in storage.DIRECTION_DIRS.values():
+        cats = sorted(p.name for p in (layout_root / label).iterdir() if p.is_dir())
+        assert cats == sorted(storage.all_categories()), cats
+        assert '视频' in cats and len(cats) == 7, cats
+    print(f'PASS 启动即建好 {len(created)} 个方向目录，各自含 7 个分类子目录')
 
     # 3. 路径解析：三种取值
     data_root = Path(tempfile.mkdtemp(prefix='data_root_'))
@@ -96,10 +100,19 @@ def main() -> None:
 
     record = store.save_stream(_bytes(b'pdf-bytes'), '合同.pdf', size=9)
     saved = Path(record['path'])
-    assert saved.parent == custom / '文档', saved.parent
+    assert saved.parent == custom / '收到的文件' / '文档', saved.parent
+    assert record['direction'] == 'in', record['direction']
     assert saved.read_bytes() == b'pdf-bytes'
     assert store.file_path(record['id']) == saved
-    print(f'PASS 文件写入 {saved.parent.name}/ 子目录：{saved.name}')
+    print(f'PASS 收到的文件写入 收到的文件/{saved.parent.name}/：{saved.name}')
+
+    # 4.5 方向分类：本机选的文件落到「本机的文件」，不与收到的混在一起
+    outgoing = store.save_stream(_bytes(b'png-bytes'), '待发.png', size=9, direction='out')
+    assert Path(outgoing['path']).parent == custom / '本机的文件' / '图片', outgoing['path']
+    assert outgoing['direction'] == 'out'
+    assert len(store.list_files(direction='in')) == 1
+    assert len(store.list_files(direction='out')) == 1
+    print('PASS 发送/接收分目录，direction 过滤可用')
 
     # 5. 同名文件同时存在时，记录指向各自的实体
     dup = store.save_stream(_bytes(b'second'), '合同.pdf', size=6)
@@ -111,7 +124,7 @@ def main() -> None:
     # 6. 切到隐私位置后，新文件落到应用私有目录
     store.set_setting('save_root', storage.PRIVATE_MARK)
     private_record = store.save_stream(_bytes(b'secret'), '截图.png', size=6)
-    assert Path(private_record['path']).parent == data_root / 'files' / '图片'
+    assert Path(private_record['path']).parent == data_root / 'files' / '收到的文件' / '图片'
     print(f'PASS 隐私位置写入 {Path(private_record["path"]).parent}')
 
     # 7. 删除记录时连同实体一起删

@@ -15,6 +15,9 @@ const state = {
     saveRootRaw: '',
 };
 
+// 目录浏览弹窗的临时状态：choose = 选储存目录，browse = 只查看
+const dirState = { mode: 'choose', path: '', parent: '', roots: [], fromSettings: false };
+
 /* ---------------- 基础工具 ---------------- */
 
 async function api(path, options = {}) {
@@ -154,9 +157,11 @@ async function addPeerManually() {
     if (!raw) return;
     raw = raw.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     const [host, portText] = raw.split(':');
-    const port = Number(portText) || 8787;
+    // 不写端口时用本机服务实际端口，而不是写死旧端口 8787
+    const defaultPort = (state.info && state.info.port) || 18887;
+    const port = Number(portText) || defaultPort;
     if (!host) {
-        toast('地址格式不对，应该像 192.168.1.9:8787', 'error');
+        toast(`地址格式不对，应该像 192.168.1.9:${defaultPort}`, 'error');
         return;
     }
     const id = `manual:${host}:${port}`;
@@ -368,20 +373,15 @@ async function onNoteAction(id, act) {
 
 /* ---------------- 文件 ---------------- */
 
-function renderFiles() {
-    const list = $('#file-list');
-    if (state.files.length === 0) {
-        list.innerHTML = '<li class="empty">还没有文件。上面选一个传上来，它只存在本机。</li>';
-        return;
-    }
-    list.innerHTML = state.files.map((file) => `
+function fileItemHtml(file) {
+    return `
         <li class="item" data-id="${escapeHtml(file.id)}">
             <div class="item-main">
                 <p class="item-title">${escapeHtml(file.name)}</p>
                 <div class="item-meta">
                     <span>${formatSize(file.size)}</span>
                     <span>${escapeHtml(formatTime(file.created_at))}</span>
-                    ${file.peer ? `<span>来自 ${escapeHtml(file.peer)}</span>` : ''}
+                    ${file.peer ? `<span>${file.direction === 'out' ? '发往' : '来自'} ${escapeHtml(file.peer)}</span>` : ''}
                 </div>
             </div>
             <div class="item-actions">
@@ -390,7 +390,25 @@ function renderFiles() {
                    download="${escapeHtml(file.name)}">下载</a>
                 <button class="btn btn-sm btn-danger" data-act="delete">删除</button>
             </div>
-        </li>`).join('');
+        </li>`;
+}
+
+function renderFileGroup(list, files, emptyText) {
+    if (files.length === 0) {
+        list.innerHTML = `<li class="empty">${escapeHtml(emptyText)}</li>`;
+        return;
+    }
+    list.innerHTML = files.map(fileItemHtml).join('');
+}
+
+function renderFiles() {
+    // direction 缺省视为收到的（老记录没有区分方向时的默认语义）
+    const incoming = state.files.filter((f) => (f.direction || 'in') !== 'out');
+    const outgoing = state.files.filter((f) => f.direction === 'out');
+    $('#count-in').textContent = String(incoming.length);
+    $('#count-out').textContent = String(outgoing.length);
+    renderFileGroup($('#file-list-in'), incoming, '还没有收到文件。别的设备发过来后会出现在这里。');
+    renderFileGroup($('#file-list-out'), outgoing, '本机还没有文件。点上面「选择文件」或「加图片」。');
 }
 
 async function loadFiles() {
@@ -402,7 +420,8 @@ async function loadFiles() {
 function uploadOne(file) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/files?name=' + encodeURIComponent(file.name));
+        // 本机选的文件一律记成「本机的文件」，和收到的文件分开放
+        xhr.open('POST', '/api/files?name=' + encodeURIComponent(file.name) + '&direction=out');
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.upload.onprogress = (event) => {
             if (!event.lengthComputable) return;
@@ -448,20 +467,35 @@ async function uploadFiles(fileList) {
     }
 }
 
-async function pickFilesFromAndroid() {
-    const btn = $('#btn-pick');
-    btn.disabled = true;
+/* 安卓 WebView 不支持 <input type=file>，统一走后端 SAF 选择器，选完直接入库。
+   kind='image' 时只让系统列出图片（笔记「加图片」用），否则是全部文件。 */
+async function pickFilesFromAndroid(kind) {
+    const btn = kind === 'image' ? $('#btn-pick-image') : $('#btn-pick');
+    if (btn) btn.disabled = true;
     try {
-        // 安卓 WebView 不支持 <input type=file>，走后端 SAF 选择器，选完直接入库
-        const data = await api('/api/pick-file', { method: 'POST' });
-        if (data.cancelled || !data.files || data.files.length === 0) return;
+        const data = await api('/api/pick-file', { method: 'POST', body: { kind: kind || '' } });
+        if (data.cancelled || !data.files || data.files.length === 0) return null;
         await loadFiles();
-        toast(`已保存 ${data.files.length} 个文件到本机`, 'ok');
+        return data.files;
     } catch (err) {
         toast(err.message, 'error');
+        return null;
     } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
     }
+}
+
+/* 笔记里的「加图片」：安卓走图片选择器，桌面仍用 <input type=file> */
+async function addNoteImages() {
+    if (!(state.info && state.info.can_pick_file)) {
+        $('#note-image-input').click();
+        return;
+    }
+    const files = await pickFilesFromAndroid('image');
+    if (!files || files.length === 0) return;
+    files.forEach((file) => state.editingImages.push({ id: file.id, name: file.name }));
+    renderEditorImages();
+    toast(`已添加 ${files.length} 张图片`, 'ok');
 }
 
 async function onFileAction(id, act) {
@@ -482,6 +516,129 @@ async function onFileAction(id, act) {
     }
 }
 
+/* ---------------- 目录浏览与储存位置 ---------------- */
+
+async function refreshInfo() {
+    try {
+        state.info = await api('/api/info');
+    } catch (err) {
+        // 拿不到就沿用旧值，不影响已经打开的面板
+    }
+}
+
+function openDirPicker() {
+    dirState.mode = 'choose';
+    // 从设置里点进来时先把设置收起来，避免两层弹窗叠在一起
+    dirState.fromSettings = !$('#modal-settings').hidden;
+    $('#modal-settings').hidden = true;
+    $('#dir-title').textContent = '选择储存目录';
+    $('#btn-dir-choose').hidden = false;
+    $('#dir-mode-hint').textContent = '进入目标目录后点「选择此目录」';
+    const current = state.saveRootRaw || ((state.info && state.info.save_root) || {}).path || '';
+    browseTo(current);
+    $('#modal-dir').hidden = false;
+}
+
+function closeDirModal() {
+    $('#modal-dir').hidden = true;
+    if (dirState.fromSettings) {
+        $('#modal-settings').hidden = false;
+        dirState.fromSettings = false;
+    }
+}
+
+function openDirBrowser() {
+    dirState.mode = 'browse';
+    $('#dir-title').textContent = '储存目录';
+    $('#btn-dir-choose').hidden = true;
+    $('#dir-mode-hint').textContent = '点文件可下载查看';
+    const current = ((state.info && state.info.save_root) || {}).path || '';
+    browseTo(current);
+    $('#modal-dir').hidden = false;
+}
+
+async function browseTo(path) {
+    try {
+        const query = path ? '?path=' + encodeURIComponent(path) : '';
+        const data = await api('/api/browse' + query);
+        dirState.path = data.path || '';
+        dirState.parent = data.parent || '';
+        dirState.roots = data.roots || [];
+        renderBrowse(data);
+    } catch (err) {
+        toast(err.message, 'error');
+    }
+}
+
+function renderBrowse(data) {
+    $('#dir-path').textContent = data.path || '选一个起始位置';
+    $('#btn-dir-up').disabled = !data.path || !data.parent;
+    const rows = [];
+    if (!data.path) {
+        (data.roots || []).forEach((root) => {
+            rows.push(`<li class="dir-item" data-path="${escapeHtml(root.path)}">
+                <span class="dir-icon">&#9656;</span>
+                <span class="dir-name">${escapeHtml(root.name)}</span>
+            </li>`);
+        });
+    } else {
+        (data.dirs || []).forEach((dir) => {
+            rows.push(`<li class="dir-item" data-path="${escapeHtml(dir.path)}">
+                <span class="dir-icon">&#9656;</span>
+                <span class="dir-name">${escapeHtml(dir.name)}</span>
+            </li>`);
+        });
+        (data.files || []).forEach((file) => {
+            const href = '/api/browse-file?path=' + encodeURIComponent(file.path || '');
+            rows.push(`<li class="dir-item is-file">
+                <span class="dir-icon">&#183;</span>
+                <a class="dir-name" href="${escapeHtml(href)}" download="${escapeHtml(file.name)}">${escapeHtml(file.name)}</a>
+                <span class="muted">${formatSize(file.size)}</span>
+            </li>`);
+        });
+        if (rows.length === 0) {
+            rows.push('<li class="empty">这个目录是空的</li>');
+        }
+    }
+    $('#dir-list').innerHTML = rows.join('');
+}
+
+async function chooseCurrentDir() {
+    if (!dirState.path) {
+        toast('先点进一个目录再选', 'error');
+        return;
+    }
+    try {
+        const data = await api('/api/settings', {
+            method: 'POST',
+            body: { save_root: dirState.path },
+        });
+        state.saveRootRaw = data.save_root || '';
+        await refreshInfo();
+        renderSaveRoot(data.save_root_info || {});
+        dirState.fromSettings = false;
+        $('#modal-dir').hidden = true;
+        $('#modal-settings').hidden = false;
+        toast('储存目录已更新，之后收到的文件会存到这里', 'ok');
+    } catch (err) {
+        toast(err.message, 'error');
+    }
+}
+
+async function openStorageDir() {
+    if (state.info && state.info.can_reveal) {
+        try {
+            await api('/api/reveal', { method: 'POST', body: {} });
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+        return;
+    }
+    // 安卓没有「让文件管理器定位到某路径」的通用能力，改成应用内浏览
+    $('#modal-settings').hidden = true;
+    openDirBrowser();
+}
+
 /* ---------------- 设置 ---------------- */
 
 async function openSettings() {
@@ -499,10 +656,6 @@ async function openSettings() {
 
         state.saveRootRaw = (data.save_root === ':private:' ? '' : data.save_root) || '';
         renderSaveRoot(data.save_root_info || (state.info && state.info.save_root) || {});
-        if (state.info) {
-            // 三个点就是「打开目录」，安卓打不开文件管理器，隐藏
-            $('#btn-reveal').hidden = !state.info.can_reveal;
-        }
         $('#modal-settings').hidden = false;
         $('#set-name').focus();
     } catch (err) {
@@ -520,7 +673,14 @@ function renderSaveRoot(info) {
     const label = raw ? '自定义位置' : '默认位置';
     const path = raw || info.default || '';
     const cats = (info.categories || []).join(' · ');
-    $('#save-root-hint').textContent = `${label}：${path}${cats ? '\n会按类型分到：' + cats : ''}`;
+    const dirs = info.direction_dirs || {};
+    const dirNames = [dirs.in, dirs.out]
+        .filter(Boolean)
+        .map((item) => String(item).split(/[\\/]/).pop())
+        .join(' / ');
+    const split = dirNames ? `\n先分成「${dirNames}」，各自再按类型分：${cats}`
+        : (cats ? `\n会按类型分到：${cats}` : '');
+    $('#save-root-hint').textContent = `${label}：${path}${split}`;
     $('#save-root-hint').style.whiteSpace = 'pre-line';
 }
 
@@ -550,6 +710,7 @@ async function boot() {
         $('#self-name').textContent = state.info.name;
         $('#self-addr').textContent = `${state.info.host}:${state.info.port}`;
         $('#self-ver').textContent = 'v' + (state.info.version || '');
+        $('#manual-addr').placeholder = `地址，如 192.168.1.9:${state.info.port}`;
         document.title = state.info.name + ' · MoeTransfer';
     } catch (err) {
         $('#self-addr').textContent = '服务未就绪';
@@ -584,7 +745,7 @@ function bindEvents() {
         renderSaveRoot((state.info && state.info.save_root) || {});
     });
 
-    // 三个点：把输入框里的位置落库（没改就是原值），再在文件管理器里打开
+    // 先把输入框里的位置落库（没改就是原值），再打开
     $('#btn-reveal').addEventListener('click', async () => {
         const btn = $('#btn-reveal');
         btn.disabled = true;
@@ -593,13 +754,29 @@ function bindEvents() {
                 method: 'POST',
                 body: { save_root: state.saveRootRaw },
             });
-            await api('/api/reveal', { method: 'POST', body: {} });
+            await refreshInfo();
+            await openStorageDir();
         } catch (err) {
             toast(err.message, 'error');
         } finally {
             btn.disabled = false;
         }
     });
+
+    $('#btn-choose-root').addEventListener('click', openDirPicker);
+    $('#btn-open-dir').addEventListener('click', openStorageDir);
+
+    $('#dir-list').addEventListener('click', (event) => {
+        const item = event.target.closest('li.dir-item[data-path]');
+        if (!item) return;
+        browseTo(item.dataset.path);
+    });
+    $('#btn-dir-up').addEventListener('click', () => {
+        if (dirState.parent) browseTo(dirState.parent);
+    });
+    $('#btn-dir-roots').addEventListener('click', () => browseTo(''));
+    $('#btn-dir-cancel').addEventListener('click', closeDirModal);
+    $('#btn-dir-choose').addEventListener('click', chooseCurrentDir);
 
     $('#btn-note-save').addEventListener('click', saveNote);
     $('#btn-note-cancel').addEventListener('click', resetEditor);
@@ -694,10 +871,12 @@ function bindEvents() {
         }
     });
 
-    $('#file-list').addEventListener('click', (event) => {
+    // 两组列表共用一套事件委托
+    $('#panel-files').addEventListener('click', (event) => {
         const btn = event.target.closest('button[data-act]');
         if (!btn) return;
-        onFileAction(btn.closest('li').dataset.id, btn.dataset.act);
+        const item = btn.closest('li[data-id]');
+        if (item) onFileAction(item.dataset.id, btn.dataset.act);
     });
 
     document.querySelectorAll('.tab').forEach((tab) => {
@@ -709,7 +888,7 @@ function bindEvents() {
         });
     });
 
-    $('#btn-note-image').addEventListener('click', () => $('#note-image-input').click());
+    $('#btn-note-image').addEventListener('click', addNoteImages);
     $('#note-image-input').addEventListener('change', (event) => {
         addImages(event.target.files);
         event.target.value = '';
@@ -732,14 +911,28 @@ function bindEvents() {
         }
     });
 
-    $('#btn-pick').addEventListener('click', () => {
+    $('#btn-pick').addEventListener('click', async () => {
         if (state.info && state.info.can_pick_file) {
-            pickFilesFromAndroid();
+            const files = await pickFilesFromAndroid('');
+            if (files && files.length) toast(`已保存 ${files.length} 个文件到本机`, 'ok');
             return;
         }
         $('#file-input').click();
     });
     $('#file-input').addEventListener('change', (event) => {
+        uploadFiles(Array.from(event.target.files || []));
+        event.target.value = '';
+    });
+
+    $('#btn-pick-image').addEventListener('click', async () => {
+        if (state.info && state.info.can_pick_file) {
+            const files = await pickFilesFromAndroid('image');
+            if (files && files.length) toast(`已添加 ${files.length} 张图片`, 'ok');
+            return;
+        }
+        $('#file-image-input').click();
+    });
+    $('#file-image-input').addEventListener('change', (event) => {
         uploadFiles(Array.from(event.target.files || []));
         event.target.value = '';
     });

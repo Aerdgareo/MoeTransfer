@@ -259,6 +259,89 @@ body {
 .field span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
+/* ---------- 文件分组与目录浏览 ---------- */
+
+.file-toolbar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.file-group { margin-top: 18px; }
+
+.file-group h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.modal-dir { max-width: 460px; }
+
+.dir-path {
+    margin: 0 0 10px;
+    font-size: 12px;
+    word-break: break-all;
+}
+
+.dir-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+}
+
+.dir-tools .muted { margin-left: auto; font-size: 11px; }
+
+.dir-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 44vh;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.dir-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 13px;
+}
+
+.dir-item:last-child { border-bottom: none; }
+.dir-item:hover { background: rgba(76, 132, 255, .06); }
+
+.dir-item .dir-icon {
+    color: var(--muted);
+    width: 12px;
+    flex-shrink: 0;
+    text-align: center;
+}
+
+.dir-item .dir-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    text-decoration: none;
+}
+
+.dir-item.is-file { cursor: default; }
+.dir-item.is-file .dir-name { cursor: pointer; color: var(--accent); }
+.dir-item .muted { flex-shrink: 0; }
+
 /* ---------- 提示 ---------- */
 
 .toast {

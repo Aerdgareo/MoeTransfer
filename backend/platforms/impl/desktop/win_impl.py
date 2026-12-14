@@ -82,17 +82,10 @@ class WindowsService(DesktopCommonService):
             # 快捷键/托盘用的辅助窗口不进任务栏，也不是主窗口
             if win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOOLWINDOW:
                 return True
-            try:
-                _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                handle = win32api.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
-                try:
-                    exe_path = win32process.GetModuleFileNameEx(handle, 0)
-                finally:
-                    win32api.CloseHandle(handle)
-            except Exception:
-                return True
-            if os.path.basename(exe_path or '').lower().startswith('moetransfer'):
-                targets.append(hwnd)
+            # 不再校验进程名：GetModuleFileNameEx / QueryFullProcessImageNameW
+            # 在打包后的子进程上会返回乱码，反而把所有窗口都排掉。
+            # 「标题含应用名 + 非 GDI+ + 非工具窗口」已经足够特异。
+            targets.append(hwnd)
             return True
 
         try:

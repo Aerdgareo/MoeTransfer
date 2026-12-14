@@ -56,26 +56,96 @@ class WindowsService(DesktopCommonService):
         return base_path / 'app_icon.ico'
 
     def activate_existing_window(self) -> bool:
-        # 使用窗口标题查找，确保与创建时一致
-        import win32gui
+        """把已有实例的主窗口显示出来并置于前台。
+
+        不能用 FindWindow(None, 'MoeTransfer')：前端启动后会把标题改成
+        「设备名 · MoeTransfer」，精确匹配永远落空，表现就是「再点一次 exe 没反应」。
+        改为枚举顶层窗口，同时要求「标题含应用名」且「进程是 MoeTransfer」，
+        既避开标题变化，也不会误伤同名的其他程序。
+        """
+        import os
+
+        import win32api
         import win32con
-        hwnd = win32gui.FindWindow(None, self.APP_NAME)
-        if hwnd:
-            # 1. 如果窗口不可见（被 hide），则显示它
-            if not win32gui.IsWindowVisible(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-            # 2. 如果窗口被最小化，则还原
+        import win32gui
+        import win32process
+
+        targets: list = []
+
+        def _collect(hwnd, _):
+            title = win32gui.GetWindowText(hwnd)
+            if not title or self.APP_NAME not in title:
+                return True
+            # GDI+ 会注册一个同名隐藏辅助窗口，不能被当成主窗口
+            if 'GDI+' in title:
+                return True
+            # 快捷键/托盘用的辅助窗口不进任务栏，也不是主窗口
+            if win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOOLWINDOW:
+                return True
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                handle = win32api.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+                try:
+                    exe_path = win32process.GetModuleFileNameEx(handle, 0)
+                finally:
+                    win32api.CloseHandle(handle)
+            except Exception:
+                return True
+            if os.path.basename(exe_path or '').lower().startswith('moetransfer'):
+                targets.append(hwnd)
+            return True
+
+        try:
+            win32gui.EnumWindows(_collect, None)
+        except Exception as exc:
+            self.backend_logger().error(f'枚举窗口失败: {exc}')
+            return False
+
+        if not targets:
+            self.backend_logger().warning('没有找到已有实例的主窗口')
+            return False
+
+        def _score(hwnd: int):
+            """可见的优先，其次按窗口面积从大到小"""
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            area = max(0, right - left) * max(0, bottom - top)
+            return (0 if win32gui.IsWindowVisible(hwnd) else 1, -area)
+
+        targets.sort(key=_score)
+        hwnd = targets[0]
+        try:
+            # 收进托盘时窗口只是 hide，先还原再显示
             if win32gui.IsIconic(hwnd):
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            # 3. 将窗口置于前台
+            if not win32gui.IsWindowVisible(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        except Exception as exc:
+            self.backend_logger().error(f'显示窗口失败: {exc}')
+
+        try:
             win32gui.SetForegroundWindow(hwnd)
-            # 4. （可选）强制置顶一次，避免被其他窗口遮挡
+        except Exception:
+            # 后台进程抢前台会被系统的前台锁拒绝，先模拟一次 ALT 按键解除
+            try:
+                import time
+
+                win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+                win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+                time.sleep(0.05)
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception as exc:
+                self.backend_logger().warning(f'置前失败（窗口已显示）: {exc}')
+
+        try:
             win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
                                   win32con.SWP_NOMOVE | win32con.SWP_NOSIZE)
             win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
                                   win32con.SWP_NOMOVE | win32con.SWP_NOSIZE)
-            return True
-        return False
+        except Exception:
+            pass
+
+        self.backend_logger().info('已激活已有实例的主窗口')
+        return True
 
     def hide_taskbar_icon(self, window: Any) -> None:
         """将快捷键窗口从 Windows 任务栏中隐藏，任务栏只保留主窗口"""

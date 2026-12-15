@@ -49,7 +49,12 @@ _SIOCGIFBRDADDR = 0x8919
 # 虚拟网卡不参与局域网发现。安卓上常见 rmnet(移动数据)、tun(VPN)，
 # 桌面端常见 docker/veth/virbr，选错接口会拿到 172.19.0.1 之类用不了的地址。
 _IGNORED_IFACE_PREFIX = ('lo', 'tun', 'tap', 'rmnet', 'veth', 'docker', 'br-',
-                         'virbr', 'cni', 'sit', 'wg', 'ppp', 'dummy')
+                         'virbr', 'cni', 'sit', 'wg', 'ppp', 'dummy',
+                         # 安卓移动数据/点对点接口，发不了局域网广播
+                         'ccmni', 'pdp', 'wwan', 'clat', 'p2p')
+
+# 真正承载局域网的接口，排序时优先。手机开热点时是 wlan0，插网线是 eth0
+_PREFERRED_IFACE_PREFIX = ('wlan', 'ap', 'eth', 'en', 'wl', 'wlp')
 
 
 def _ipv4_int(value: str) -> int:
@@ -118,6 +123,74 @@ def _linux_interfaces() -> List[Tuple[str, str, str]]:
     return results
 
 
+def _ip_command_interfaces() -> List[Tuple[str, str, str]]:
+    """退路：解析 `ip -4 -o addr show`。
+
+    安卓上的 CPython 有时拿不到 ioctl（内核/权限差异），此时 network_interfaces()
+    会退回「默认路由地址」，而手机开热点、走移动数据上网时默认路由是 rmnet0，
+    拿到的 10.x 地址根本不在局域网里，广播全部落空。系统自带 /system/bin/ip，
+    输出稳定且有 brd 字段，直接解析比猜掩码可靠。
+    """
+    exe = None
+    for candidate in ('ip', '/system/bin/ip', '/system/xbin/ip'):
+        if candidate.startswith('/'):
+            if os.path.exists(candidate):
+                exe = candidate
+                break
+        else:
+            import shutil
+            exe = shutil.which(candidate)
+            if exe:
+                break
+    if not exe:
+        return []
+
+    try:
+        import subprocess
+        proc = subprocess.run([exe, '-4', '-o', 'addr', 'show'],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=3)
+        text = proc.stdout.decode('utf-8', 'replace')
+    except Exception:
+        return []
+
+    results: List[Tuple[str, str, str]] = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or 'inet' not in fields:
+            continue
+        name = fields[1]
+        if name.startswith(_IGNORED_IFACE_PREFIX):
+            continue
+        try:
+            addr = fields[fields.index('inet') + 1]
+            ip, _, prefix = addr.partition('/')
+            if not _looks_like_lan(ip):
+                continue
+            bcast = ''
+            if 'brd' in fields:
+                candidate = fields[fields.index('brd') + 1]
+                if _looks_like_lan(candidate):
+                    bcast = candidate
+            if not bcast and prefix.isdigit():
+                bits = int(prefix)
+                if 0 < bits <= 32:
+                    mask = (0xffffffff << (32 - bits)) & 0xffffffff
+                    bcast = _int_ipv4((_ipv4_int(ip) & mask) | (~mask & 0xffffffff))
+        except (ValueError, IndexError):
+            continue
+        if bcast and bcast != ip:
+            results.append((name, ip, bcast))
+    return results
+
+
+def _sort_interfaces(items: List[Tuple[str, str, str]]) -> List[Tuple[str, str, str]]:
+    """承载局域网的网卡排前面，热点/有线优先于未知接口。"""
+    return sorted(items, key=lambda item: (
+        0 if item[0].startswith(_PREFERRED_IFACE_PREFIX) else 1, item[0]
+    ))
+
+
 def _fallback_ip() -> str:
     """UDP connect 触发路由选择，不会真的发包；拿不到就退回 127.0.0.1"""
     try:
@@ -147,8 +220,11 @@ def network_interfaces() -> List[Tuple[str, str, str]]:
     """
     if os.name != 'nt':
         found = _linux_interfaces()
+        if not found:
+            # ioctl 不可用时（安卓常见）用系统 ip 命令补齐
+            found = _ip_command_interfaces()
         if found:
-            return found
+            return _sort_interfaces(found)
     ip = _fallback_ip()
     if not _looks_like_lan(ip):
         return []
@@ -209,6 +285,23 @@ class Discovery:
         # 从 announce 广播里学到的设备：id -> (记录, 最后见到时间)
         self._announced: Dict[str, Tuple[Dict[str, Any], float]] = {}
         self._targets = broadcast_targets()
+        self._targets_at = time.monotonic()
+
+    def _refresh_targets(self, ttl: float = 8.0) -> List[str]:
+        """广播地址随网络变化重算。
+
+        以前只在构造时算一次，用户切换 WiFi、插拔网线、手机开关热点后，
+        程序会一直往旧网段广播，表现为「明明同一 WiFi 却找不到设备」。
+        ttl 控制重算频率：探活时传很小值，后台通告用默认值，避免频繁起子进程。
+        """
+        now = time.monotonic()
+        with self._lock:
+            if now - self._targets_at >= ttl:
+                fresh = broadcast_targets()
+                if fresh:
+                    self._targets = fresh
+                self._targets_at = now
+            return list(self._targets)
 
     # ---------------- 生命周期 ----------------
 
@@ -262,7 +355,7 @@ class Discovery:
         if not sock:
             return
         payload = self._here_payload(announce=True)
-        for target in self._targets:
+        for target in self._refresh_targets():
             try:
                 sock.sendto(payload, (target, self.port))
             except OSError:
@@ -339,6 +432,8 @@ class Discovery:
 
             # 已知设备单播兜底：广播被 AP 隔离时，至少保住之前连过的对端
             unicast = sorted({rec['host'] for rec in self._live_announced() if rec.get('host')})
+            # 用户可能刚切了 WiFi，探活前务必重算广播地址
+            targets = self._refresh_targets(ttl=0.0)
 
             deadline = time.monotonic() + window
             round_interval = window / (PROBE_ROUNDS + 1)
@@ -347,7 +442,7 @@ class Discovery:
             while time.monotonic() < deadline:
                 now = time.monotonic()
                 if rounds < PROBE_ROUNDS and now >= next_round:
-                    for target in self._targets:
+                    for target in targets:
                         try:
                             sock.sendto(payload, (target, self.port))
                         except OSError:

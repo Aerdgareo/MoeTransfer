@@ -201,9 +201,10 @@ class WindowsService(DesktopCommonService):
             # 如果创建失败，仍然允许启动，但可能导致多实例
 
     def add_firewall_rule(self, port: int) -> Tuple[bool, str]:
-        """添加防火墙策略规则的统一接口"""
-        firewall_manager = FirewallManager(port=port)
-        return firewall_manager.add_rule()
+        """放行入站端口：HTTP(TCP) + 设备发现(UDP)。"""
+        from backend.features.transfer.discovery import DISCOVERY_PORT
+        firewall_manager = FirewallManager(port=port, udp_ports=(DISCOVERY_PORT,))
+        return firewall_manager.ensure_rules()
 
     def remove_firewall_rule(self, port: int) -> Tuple[bool, str]:
         """移除防火墙策略规则的统一接口"""

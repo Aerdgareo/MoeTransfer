@@ -1,509 +1,285 @@
 # impl/desktop/win_firewall_manager.py
+"""Windows 防火墙放行管理。
+
+为什么需要这一套：手机要能连进来（TCP）和发现电脑（UDP 广播），Windows 防火墙
+必须放行对应端口。而 Windows 在用户点过「取消/阻止」之后，会为**该 exe 文件**
+自动生成一条 Inbound Block 规则（TCP/Any + UDP/Any），Block 优先级高于 Allow，
+表现为「程序里一切正常，但手机就是找不到电脑、也连不上」。升级换名后的 exe
+会再生成一条新的 Block，所以这个问题会反复出现。
+
+因此启动时的处理顺序是：
+1. 读取当前规则，判断是否已有针对本程序的 Block，以及 TCP/UDP 放行是否就位。
+2. 只有确实需要时才请求一次 UAC，一次性完成：删 Block、删过期的旧放行规则、
+   按当前端口重建 TCP 与 UDP 放行。
+3. 复查确认放行生效。
+
+放行规则刻意按**端口**而不是按程序名绑定：按程序绑的话，用户升级到新版本 exe
+后规则就失效了，又会弹一次 UAC。
+"""
+import base64
+import json
 import os
 import subprocess
-from typing import Any, Dict, Tuple
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
 from backend.utils.logger import LogManager
 
-def is_admin() -> bool:
-    """检查当前是否具有管理员权限（仅Windows）
+DEFAULT_UDP_PORTS = (8788,)
+ALLOW_RULE_NAME = 'MoeTransfer'
+ALLOW_RULE_NAME_UDP = 'MoeTransfer Discovery'
 
-    Returns:
-        True表示有管理员权限，False表示没有
-    """
+
+def is_admin() -> bool:
+    """当前进程是否有管理员权限。"""
     try:
         import ctypes
         return ctypes.windll.shell32.IsUserAnAdmin() != 0
-    except:
+    except Exception:
         return False
 
+
+def _run_powershell(script: str, timeout: int = 25) -> str:
+    """执行 PowerShell；用 -EncodedCommand 避免任何引号/编码问题。
+
+    统一用 UTF-16LE + base64 传脚本，脚本里可以放心使用中文路径和单双引号。
+    """
+    encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
+    proc = subprocess.run(
+        ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+         '-EncodedCommand', encoded],
+        capture_output=True, timeout=timeout,
+    )
+    return proc.stdout.decode('utf-8', 'replace')
+
+
 class FirewallManager(LogManager):
-    """Windows防火墙管理器：用于自动添加/删除P2P服务所需的防火墙规则"""
+    """检查并放行 MoeTransfer 需要的入站端口。"""
 
-    def __init__(self, rule_name: str = "MoeTransfer",
-                 port: int = 5353) -> None:
-        """初始化防火墙管理器
-
-        Args:
-            rule_name: 防火墙规则名称
-            port: 需要开放的端口号
-        """
+    def __init__(self, rule_name: str = ALLOW_RULE_NAME, port: int = 5353,
+                 udp_ports: Optional[Tuple[int, ...]] = None) -> None:
         super().__init__()
         self.rule_name = rule_name
         self.port = port
+        self.udp_ports = tuple(udp_ports) if udp_ports else DEFAULT_UDP_PORTS
+
+    # ---------------- 读取现状 ----------------
+
+    def _snapshot(self) -> Dict[str, List[Dict[str, Any]]]:
+        """只查两类规则，且在 PowerShell 侧过滤，避免逐条 RPC 卡住。
+
+        - 入站 Block：通常只有几条（Windows 为用户点过「阻止」的程序生成）
+        - 本应用的 Allow：按显示名前缀过滤，最多两条
+        """
+        script = (
+            "$ErrorActionPreference='SilentlyContinue';"
+            # 只看名字带 moetransfer 的阻止规则：Windows 为用户「阻止」过的程序
+            # 生成的规则名就是 exe 文件名，命中名字即可，避免逐条取程序路径（很慢）
+            "$b=@(Get-NetFirewallRule -Direction Inbound -Action Block |"
+            "  Where-Object { $_.DisplayName -match 'moetransfer' } | ForEach-Object {"
+            "  [pscustomobject]@{ name=[string]$_.DisplayName;"
+            "    enabled=[string]$_.Enabled }"
+            "});"
+            f"$a=@(Get-NetFirewallRule -Direction Inbound -Action Allow"
+            f" -DisplayName '{self.rule_name}*' | ForEach-Object {{"
+            "  $pf=$_|Get-NetFirewallPortFilter;"
+            "  [pscustomobject]@{"
+            "    name=[string]$_.DisplayName;"
+            "    enabled=[string]$_.Enabled;"
+            "    protocol=[string]$pf.Protocol;"
+            "    ports=(@($pf.LocalPort) -join ',')"
+            "  }"
+            "});"
+            "@{block=$b;allow=$a}|ConvertTo-Json -Compress -Depth 4"
+        )
+        try:
+            raw = _run_powershell(script).strip()
+        except Exception as exc:
+            self.get_logger.warning(f'[防火墙] 读取规则失败: {exc}')
+            return {'block': [], 'allow': []}
+        if not raw:
+            return {'block': [], 'allow': []}
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            self.get_logger.warning('[防火墙] 规则输出无法解析，跳过自动放行')
+            return {'block': [], 'allow': []}
+        if not isinstance(data, dict):
+            return {'block': [], 'allow': []}
+
+        def _as_list(value: Any) -> List[Dict[str, Any]]:
+            if isinstance(value, dict):
+                return [value]
+            return [item for item in (value or []) if isinstance(item, dict)]
+
+        return {'block': _as_list(data.get('block')),
+                'allow': _as_list(data.get('allow'))}
+
+    @staticmethod
+    def _ports_of(rule: Dict[str, Any]) -> List[str]:
+        value = str(rule.get('ports') or '')
+        return [p.strip() for p in value.split(',') if p.strip()]
+
+    def _blocking_rules(self, state: Dict[str, List[Dict[str, Any]]]) -> List[str]:
+        """针对本程序的入站阻止规则（Windows 自动生成的那些）。
+
+        查询侧已按「名字含 moetransfer」筛过，这里再剔除被禁用的规则。
+        """
+        blocking = []
+        for rule in state.get('block', []):
+            if str(rule.get('enabled')).lower() not in ('true', '1'):
+                continue
+            blocking.append(str(rule.get('name') or ''))
+        return sorted(set(name for name in blocking if name))
+
+    def _allowed(self, state: Dict[str, List[Dict[str, Any]]]) -> Tuple[bool, bool]:
+        """返回 (TCP 端口已放行, UDP 端口已放行)。"""
+        tcp_ok = False
+        udp_ports = {str(p) for p in self.udp_ports}
+        udp_hit = set()
+        for rule in state.get('allow', []):
+            if str(rule.get('enabled')).lower() not in ('true', '1'):
+                continue
+            ports = set(self._ports_of(rule))
+            protocol = str(rule.get('protocol') or '').lower()
+            if str(self.port) in ports and protocol in ('tcp', '6', 'any', '256'):
+                tcp_ok = True
+            if protocol in ('udp', '17', 'any', '256'):
+                udp_hit |= ports & udp_ports
+        return tcp_ok, udp_ports.issubset(udp_hit)
+
+    def _needs_fix(self) -> Tuple[bool, str]:
+        state = self._snapshot()
+        if not state['block'] and not state['allow']:
+            # 一条都读不到，说明查询本身失败；交给 UAC 那一遍处理，避免误判为已放行
+            return True, '无法读取防火墙规则'
+        blocking = self._blocking_rules(state)
+        if blocking:
+            return True, '存在阻止规则: ' + ', '.join(blocking[:3])
+        tcp_ok, udp_ok = self._allowed(state)
+        if not tcp_ok:
+            return True, f'TCP {self.port} 未放行'
+        if not udp_ok:
+            return True, 'UDP 发现端口未放行: ' + ', '.join(str(p) for p in self.udp_ports)
+        return False, '已放行'
+
+    # ---------------- 修复 ----------------
+
+    def _fix_script(self) -> str:
+        """删除阻止规则与过期放行规则，按当前端口重建放行。"""
+        udp_list = ','.join(str(p) for p in self.udp_ports)
+        script = (
+            "$ErrorActionPreference='SilentlyContinue';"
+            f"$tcp={int(self.port)};"
+            f"$udp='{udp_list}';"
+            "$prog=" + json.dumps(os.path.abspath(sys.executable)) + ";"
+            # 1. 清掉针对本程序的入站阻止规则（Block 优先于 Allow，必须先删）
+            "Get-NetFirewallRule -Direction Inbound | Where-Object {"
+            "  [string]$_.Action -eq 'Block' -and ("
+            "    $_.DisplayName -match 'moetransfer' -or"
+            "    (($_|Get-NetFirewallApplicationFilter).Program -eq $prog)"
+            "  )"
+            "} | Remove-NetFirewallRule;"
+            # 2. 删掉旧的放行规则（端口可能已变，如 8787 -> 18887）
+            "Get-NetFirewallRule -Direction Inbound | Where-Object {"
+            "  $_.DisplayName -eq '" + self.rule_name + "' -or"
+            "  $_.DisplayName -eq '" + ALLOW_RULE_NAME_UDP + "'"
+            "} | Remove-NetFirewallRule;"
+            # 3. 按端口重建，program 不绑定，升级换 exe 也不会失效
+            "New-NetFirewallRule -DisplayName '" + self.rule_name + "'"
+            " -Direction Inbound -Action Allow -Protocol TCP"
+            " -LocalPort $tcp -Profile Any | Out-Null;"
+            "New-NetFirewallRule -DisplayName '" + ALLOW_RULE_NAME_UDP + "'"
+            " -Direction Inbound -Action Allow -Protocol UDP"
+            " -LocalPort $udp -Profile Any | Out-Null;"
+        )
+        return script
+
+    def _run_elevated(self, script: str) -> Tuple[bool, str]:
+        """以管理员身份执行脚本（会弹一次 UAC）。"""
+        import ctypes
+        from ctypes import wintypes
+
+        encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
+        params = (f'-NoProfile -NonInteractive -ExecutionPolicy Bypass '
+                  f'-EncodedCommand {encoded}')
+        shell_execute = ctypes.windll.shell32.ShellExecuteW
+        shell_execute.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                  wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.INT]
+        shell_execute.restype = wintypes.HINSTANCE
+        self.get_logger.info('[防火墙] 需要管理员权限，正在弹出 UAC 提示…')
+        result = shell_execute(None, 'runas', 'powershell.exe', params, None, 0)
+        if result <= 32:
+            return False, f'未能获取管理员权限（代码 {result}）'
+        return True, '已提交管理员操作'
+
+    def ensure_rules(self) -> Tuple[bool, str]:
+        """确保 TCP/UDP 均已放行；必要时请求一次 UAC。"""
+        needed, reason = self._needs_fix()
+        if not needed:
+            self.get_logger.info(f'[防火墙] 已放行 TCP {self.port} / UDP '
+                                 f'{",".join(str(p) for p in self.udp_ports)}')
+            return True, '防火墙已放行'
+
+        self.get_logger.info(f'[防火墙] 需要修复：{reason}')
+        if is_admin():
+            _run_powershell(self._fix_script(), timeout=40)
+        else:
+            ok, message = self._run_elevated(self._fix_script())
+            if not ok:
+                self.get_logger.warning(f'[防火墙] {message}')
+                return False, message
+
+        # 等用户在 UAC 上点「是」并让规则落地：轮询而不是固定 sleep，
+        # 用户点得慢也不会误判成失败
+        import time
+        still_needed, after = True, ''
+        for _ in range(10):
+            time.sleep(3)
+            still_needed, after = self._needs_fix()
+            if not still_needed:
+                break
+        if still_needed:
+            self.get_logger.warning(f'[防火墙] 修复后仍不满足：{after}')
+            return False, f'防火墙未生效（{after}）'
+        self.get_logger.info('[防火墙] [OK] 已放行 TCP/UDP')
+        return True, '防火墙已放行'
+
+    # ---------------- 兼容旧接口 ----------------
 
     def is_rule_exists(self) -> bool:
-        """检查防火墙规则是否已存在
-
-        Returns:
-            True表示规则已存在，False表示不存在
-        """
-        try:
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = subprocess.SW_HIDE
-            # 使用netsh命令检查规则是否存在
-            cmd = f'netsh advfirewall firewall show rule name="{self.rule_name}"'
-            result = subprocess.run(
-                cmd,
-                startupinfo=startupinfo,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                timeout=5
-            )
-
-            # 如果返回包含"找不到规则"说明不存在
-            return "找不到规则" not in result.stdout and result.returncode == 0
-
-        except Exception as e:
-            self.get_logger.error(f"[防火墙] 检查规则失败: {e}")
-            return False
+        return not self._needs_fix()[0]
 
     def add_rule(self) -> Tuple[bool, str]:
-        """添加防火墙入站规则
-
-        Returns:
-            (success, message) 元组，success表示是否成功，message为详细信息
-        """
-        # 检查规则是否已存在
-        if self.is_rule_exists():
-            self.get_logger.info(f"[防火墙] 规则已存在: {self.rule_name}")
-            return True, "防火墙规则已存在"
-
-        # 检查是否有管理员权限
-        if not is_admin():
-            self.get_logger.info(f"[防火墙] [WARN] 当前用户权限不足，尝试以管理员权限执行...")
-            return self._add_rule_with_admin()
-
-        try:
-            # 构建netsh命令
-            cmd = (
-                f'netsh advfirewall firewall add rule '
-                f'name="{self.rule_name}" '
-                f'dir=in action=allow protocol=TCP localport={self.port} '
-                f'description="MoeTransfer 局域网互传服务" '
-                f'profile=any'
-            )
-
-            self.get_logger.info(f"[防火墙] 正在添加防火墙规则...")
-            self.get_logger.info(f"[防火墙] 命令: {cmd}")
-
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = subprocess.SW_HIDE
-            result = subprocess.run(
-                cmd,
-                startupinfo=startupinfo,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                timeout=10
-            )
-
-            if result.returncode == 0:
-                self.get_logger.info(f"[防火墙] [OK] 防火墙规则添加成功")
-                self.get_logger.info(f"[防火墙] 规则名称: {self.rule_name}")
-                self.get_logger.info(f"[防火墙] 开放端口: {self.port}/TCP")
-                return True, "防火墙规则添加成功"
-            else:
-                error_msg = result.stderr.strip() if result.stderr else "未知错误"
-                self.get_logger.error(f"[防火墙] [FAIL] 添加防火墙规则失败: {error_msg}")
-                return False, f"添加防火墙规则失败: {error_msg}"
-
-        except subprocess.TimeoutExpired:
-            error_msg = "添加防火墙规则超时，请检查系统权限"
-            self.get_logger.error(f"[防火墙] [FAIL] {error_msg}")
-            return False, error_msg
-        except Exception as e:
-            error_msg = f"添加防火墙规则时发生异常: {str(e)}"
-            self.get_logger.error(f"[防火墙] [FAIL] {error_msg}")
-            return False, error_msg
-
-    def _add_rule_with_admin(self) -> Tuple[bool, str]:
-        """以管理员权限添加防火墙规则
-
-        Returns:
-            (success, message) 元组
-        """
-        try:
-            # 构建netsh命令
-            cmd = (
-                f'netsh advfirewall firewall add rule '
-                f'name="{self.rule_name}" '
-                f'dir=in action=allow protocol=TCP localport={self.port} '
-                f'description="MoeTransfer 局域网互传服务" '
-                f'profile=any'
-            )
-
-            self.get_logger.warning(f"[防火墙] [WARN] 当前用户权限不足")
-            self.get_logger.info(f"[防火墙] 正在创建临时批处理文件...")
-
-            # 创建临时批处理文件
-            import tempfile
-            import uuid
-
-            bat_filename = f"todo_firewall_add_{uuid.uuid4().hex[:8]}.bat"
-            bat_path = os.path.join(tempfile.gettempdir(), bat_filename)
-
-            # 写入批处理内容
-            bat_content = f'''@echo off
-chcp 65001 >nul 2>&1
-echo 正在添加防火墙规则...
-{cmd}
-if errorlevel 1 (
-    echo 防火墙规则添加失败
-    pause
-    exit /b 1
-) else (
-    echo 防火墙规则添加成功
-)
-echo 规则已添加，此窗口将在3秒后关闭...
-timeout /t 3 /nobreak >nul
-exit /b 0
-'''
-
-            with open(bat_path, 'w', encoding='utf-8') as f:
-                f.write(bat_content)
-
-            self.get_logger.info(f"[防火墙] 临时文件: {bat_path}")
-
-            # 使用ShellExecute以管理员身份运行批处理文件
-            import ctypes
-            from ctypes import wintypes
-
-            ShellExecute = ctypes.windll.shell32.ShellExecuteW
-            ShellExecute.argtypes = [
-                wintypes.HWND,
-                wintypes.LPCWSTR,
-                wintypes.LPCWSTR,
-                wintypes.LPCWSTR,
-                wintypes.LPCWSTR,
-                wintypes.INT
-            ]
-            ShellExecute.restype = wintypes.HINSTANCE
-
-            self.get_logger.info(f"[防火墙] 正在请求管理员权限...")
-            self.get_logger.info(f"[防火墙] 请在弹出的UAC提示框中点击'是'")
-
-            # 使用runas动词请求管理员权限
-            result = ShellExecute(
-                None,
-                "runas",
-                bat_path,
-                None,
-                None,
-                0  # SW_HIDE
-            )
-
-            if result > 32:
-                # ShellExecute成功，等待批处理执行完成
-                import time
-                self.get_logger.info(f"[防火墙] 正在等待防火墙规则配置完成...")
-                time.sleep(5)  # 等待5秒给用户时间响应UAC
-
-                # 检查规则是否添加成功
-                if self.is_rule_exists():
-                    self.get_logger.info(f"[防火墙] [OK] 防火墙规则添加成功")
-                    self.get_logger.info(f"[防火墙] 规则名称: {self.rule_name}")
-                    self.get_logger.info(f"[防火墙] 开放端口: {self.port}/TCP")
-                    return True, "防火墙规则添加成功"
-                else:
-                    # 规则未添加成功
-                    self.get_logger.warning(f"[防火墙] [FAIL] 防火墙规则未添加")
-                    error_msg = (
-                        "防火墙规则添加失败\n\n"
-                        "可能的原因：\n"
-                        "1. 用户在UAC提示框中点击了'否'\n"
-                        "2. 防火墙服务未运行\n"
-                        "3. 端口被占用\n\n"
-                        "建议：\n"
-                        "1. 以管理员身份运行应用\n"
-                        "2. 或使用批处理脚本 setup_firewall.bat\n"
-                        "3. 或手动执行命令：\n"
-                        f'   {cmd}'
-                    )
-                    return False, error_msg
-            else:
-                # ShellExecute失败
-                self.get_logger.warning(f"[防火墙] [FAIL] 无法请求管理员权限（错误代码: {result}）")
-                error_msg = (
-                    "无法请求管理员权限\n\n"
-                    "请尝试以下方法：\n"
-                    "1. 以管理员身份运行应用（右键→以管理员身份运行）\n"
-                    "2. 运行批处理脚本：setup_firewall.bat\n"
-                    "3. 手动执行命令：\n"
-                    f'   {cmd}'
-                )
-                return False, error_msg
-
-        except Exception as e:
-            self.get_logger.error(f"[防火墙] [FAIL] 提升权限失败: {e}")
-            import traceback
-            traceback.print_exc()
-
-            error_msg = (
-                f"防火墙配置失败：{str(e)}\n\n"
-                "建议：\n"
-                "1. 以管理员身份运行应用\n"
-                "2. 运行批处理脚本：setup_firewall.bat\n"
-                "3. 手动配置防火墙"
-            )
-            return False, error_msg
-        finally:
-            # 清理临时文件
-            try:
-                if 'bat_path' in locals() and os.path.exists(bat_path):
-                    # 延迟删除，确保批处理文件有机会执行
-                    import threading
-                    def cleanup_file() -> None:
-                        import time
-                        time.sleep(2)
-                        try:
-                            os.remove(bat_path)
-                        except:
-                            pass
-                    threading.Thread(target=cleanup_file, daemon=True).start()
-            except:
-                pass
+        return self.ensure_rules()
 
     def remove_rule(self) -> Tuple[bool, str]:
-        """删除防火墙入站规则
-
-        Returns:
-            (success, message) 元组，success表示是否成功，message为详细信息
-        """
-        # 检查规则是否存在
-        if not self.is_rule_exists():
-            self.get_logger.warning(f"[防火墙] 防火墙规则不存在: {self.rule_name}")
-            return True, "防火墙规则不存在，无需删除"
-
-        # 检查是否有管理员权限
+        """删除本应用的放行规则（卸载/排障用）。"""
+        script = (
+            "$ErrorActionPreference='SilentlyContinue';"
+            "Get-NetFirewallRule -Direction Inbound | Where-Object {"
+            "  $_.DisplayName -eq '" + self.rule_name + "' -or"
+            "  $_.DisplayName -eq '" + ALLOW_RULE_NAME_UDP + "'"
+            "} | Remove-NetFirewallRule;"
+        )
         if not is_admin():
-            self.get_logger.warning(f"[防火墙] [WARN] 当前用户权限不足，尝试以管理员权限执行...")
-            return self._remove_rule_with_admin()
-
-        try:
-            # 构建netsh命令
-            cmd = f'netsh advfirewall firewall delete rule name="{self.rule_name}"'
-
-            self.get_logger.info(f"[防火墙] 正在删除防火墙规则...")
-            self.get_logger.info(f"[防火墙] 命令: {cmd}")
-
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = subprocess.SW_HIDE
-            result = subprocess.run(
-                cmd,
-                startupinfo=startupinfo,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                timeout=10
-            )
-
-            if result.returncode == 0:
-                self.get_logger.info(f"[防火墙] [OK] 防火墙规则删除成功")
-                return True, "防火墙规则删除成功"
-            else:
-                error_msg = result.stderr.strip() if result.stderr else "未知错误"
-                self.get_logger.error(f"[防火墙] [FAIL] 删除防火墙规则失败: {error_msg}")
-                # 即使删除失败，如果规则不存在也视为成功
-                if not self.is_rule_exists():
-                    self.get_logger.info(f"[防火墙] [OK] 防火墙规则已不存在，视为删除成功")
-                    return True, "防火墙规则删除成功"
-                return False, f"删除防火墙规则失败: {error_msg}"
-
-        except subprocess.TimeoutExpired:
-            error_msg = "删除防火墙规则超时，请检查系统权限"
-            self.get_logger.warning(f"[防火墙] [FAIL] {error_msg}")
-            return False, error_msg
-        except Exception as e:
-            error_msg = f"删除防火墙规则时发生异常: {str(e)}"
-            self.get_logger.error(f"[防火墙] [FAIL] {error_msg}")
-            return False, error_msg
-
-    def _remove_rule_with_admin(self) -> Tuple[bool, str]:
-        """以管理员权限删除防火墙规则
-
-        Returns:
-            (success, message) 元组
-        """
-        try:
-            # 构建netsh命令
-            cmd = f'netsh advfirewall firewall delete rule name="{self.rule_name}"'
-
-            self.get_logger.warning(f"[防火墙] [WARN] 当前用户权限不足")
-            self.get_logger.info(f"[防火墙] 正在创建临时批处理文件...")
-
-            # 创建临时批处理文件
-            import tempfile
-            import uuid
-
-            bat_filename = f"todo_firewall_remove_{uuid.uuid4().hex[:8]}.bat"
-            bat_path = os.path.join(tempfile.gettempdir(), bat_filename)
-
-            # 写入批处理内容
-            bat_content = f'''@echo off
-chcp 65001 >nul 2>&1
-echo 正在删除防火墙规则...
-{cmd}
-if errorlevel 1 (
-    echo 防火墙规则删除失败
-    pause
-    exit /b 1
-) else (
-    echo 防火墙规则删除成功
-)
-echo 规则已删除，此窗口将在2秒后关闭...
-timeout /t 2 /nobreak >nul
-exit /b 0
-'''
-
-            with open(bat_path, 'w', encoding='utf-8') as f:
-                f.write(bat_content)
-
-            self.get_logger.info(f"[防火墙] 临时文件: {bat_path}")
-
-            # 使用ShellExecute以管理员身份运行批处理文件
-            import ctypes
-            from ctypes import wintypes
-
-            ShellExecute = ctypes.windll.shell32.ShellExecuteW
-            ShellExecute.argtypes = [
-                wintypes.HWND,
-                wintypes.LPCWSTR,
-                wintypes.LPCWSTR,
-                wintypes.LPCWSTR,
-                wintypes.LPCWSTR,
-                wintypes.INT
-            ]
-            ShellExecute.restype = wintypes.HINSTANCE
-
-            self.get_logger.info(f"[防火墙] 正在请求管理员权限...")
-            self.get_logger.info(f"[防火墙] 请在弹出的UAC提示框中点击'是'")
-
-            # 使用runas动词请求管理员权限
-            result = ShellExecute(
-                None,
-                "runas",
-                bat_path,
-                None,
-                None,
-                0  # SW_HIDE
-            )
-
-            if result > 32:
-                # ShellExecute成功，等待批处理执行完成
-                import time
-                self.get_logger.info(f"[防火墙] 正在等待防火墙规则删除...")
-                time.sleep(4)  # 等待4秒给用户时间响应UAC
-
-                # 检查规则是否删除成功
-                if not self.is_rule_exists():
-                    self.get_logger.info(f"[防火墙] [OK] 防火墙规则删除成功")
-                    return True, "防火墙规则删除成功"
-                else:
-                    # 规则仍然存在
-                    self.get_logger.info(f"[防火墙] [FAIL] 防火墙规则仍然存在")
-                    error_msg = (
-                        "防火墙规则删除失败\n\n"
-                        "可能的原因：\n"
-                        "1. 用户在UAC提示框中点击了'否'\n"
-                        "2. 规则已被其他程序锁定\n\n"
-                        "建议：\n"
-                        "1. 检查防火墙设置\n"
-                        "2. 运行批处理脚本：remove_firewall.bat\n"
-                        "3. 手动执行命令：\n"
-                        f'   {cmd}'
-                    )
-                    return False, error_msg
-            else:
-                # ShellExecute失败
-                self.get_logger.warning(f"[防火墙] [FAIL] 无法请求管理员权限（错误代码: {result}）")
-                error_msg = (
-                    "无法请求管理员权限\n\n"
-                    "请尝试以下方法：\n"
-                    "1. 以管理员身份运行应用（右键→以管理员身份运行）\n"
-                    "2. 运行批处理脚本：remove_firewall.bat\n"
-                    "3. 手动执行命令：\n"
-                    f'   {cmd}'
-                )
-                return False, error_msg
-
-        except Exception as e:
-            self.get_logger.error(f"[防火墙] [FAIL] 提升权限失败: {e}")
-            import traceback
-            traceback.print_exc()
-
-            error_msg = (
-                f"防火墙配置失败：{str(e)}\n\n"
-                "建议：\n"
-                "1. 以管理员身份运行应用\n"
-                "2. 运行批处理脚本：remove_firewall.bat\n"
-                "3. 手动配置防火墙"
-            )
-            return False, error_msg
-        finally:
-            # 清理临时文件
-            try:
-                if 'bat_path' in locals() and os.path.exists(bat_path):
-                    # 延迟删除，确保批处理文件有机会执行
-                    import threading
-                    def cleanup_file() -> None:
-                        import time
-                        time.sleep(3)
-                        try:
-                            os.remove(bat_path)
-                        except:
-                            pass
-                    threading.Thread(target=cleanup_file, daemon=True).start()
-            except:
-                pass
+            ok, message = self._run_elevated(script)
+            if not ok:
+                return False, message
+            import time
+            time.sleep(3)
+        else:
+            _run_powershell(script)
+        return True, '防火墙规则已删除'
 
     def get_rule_info(self) -> Dict[str, Any]:
-        """获取防火墙规则信息
-
-        Returns:
-            包含规则详细信息的字典
-        """
-        info = {
-            "rule_name": self.rule_name,
-            "port": self.port,
-            "is_windows": True,
-            "exists": False,
-            "can_manage": False
+        needed, reason = self._needs_fix()
+        return {
+            'rule_name': self.rule_name,
+            'port': self.port,
+            'udp_ports': list(self.udp_ports),
+            'is_windows': True,
+            'exists': not needed,
+            'can_manage': is_admin(),
+            'message': '已放行' if not needed else reason,
         }
-
-        # 检查是否可以执行netsh命令
-        try:
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            startupinfo.wShowWindow = subprocess.SW_HIDE
-            result = subprocess.run(
-                'netsh advfirewall show allprofiles',
-                startupinfo=startupinfo,
-                shell=True,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                timeout=5
-            )
-            info["can_manage"] = result.returncode == 0
-
-        except:
-            info["can_manage"] = False
-
-        # 检查规则是否存在
-        info["exists"] = self.is_rule_exists()
-
-        if info["exists"]:
-            info["message"] = f"防火墙规则已存在，端口 {self.port}/TCP 已开放"
-        elif not info["can_manage"]:
-            info["message"] = "当前用户权限不足，无法管理防火墙规则"
-        else:
-            info["message"] = f"防火墙规则不存在，需要手动添加或以管理员权限运行"
-
-        return info

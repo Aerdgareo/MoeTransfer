@@ -296,9 +296,75 @@ function renderEditorImages() {
     box.hidden = false;
     box.innerHTML = state.editingImages.map((img) => `
         <span class="thumb">
-            <img src="${imageUrl(img.id)}" alt="">
+            <img class="thumb-view" src="${imageUrl(img.id)}" alt="">
+            <button type="button" class="thumb-edit" data-id="${escapeHtml(img.id)}" title="编辑图片">&#9998;</button>
             <button type="button" class="thumb-del" data-id="${escapeHtml(img.id)}" title="移除">&times;</button>
         </span>`).join('');
+}
+
+/* ---------------- 图片编辑（旋转 / 翻转） ---------------- */
+
+const imgEdit = { itemId: null, name: '', img: null, rot: 0, flipH: false, flipV: false };
+
+function openImageEditor(item) {
+    const img = new Image();
+    img.onload = () => {
+        imgEdit.itemId = item.id;
+        imgEdit.name = item.name || 'image';
+        imgEdit.img = img;
+        imgEdit.rot = 0;
+        imgEdit.flipH = false;
+        imgEdit.flipV = false;
+        drawImageEdit();
+        $('#modal-imgedit').hidden = false;
+    };
+    img.onerror = () => toast('图片加载失败', 'error');
+    img.src = imageUrl(item.id);
+}
+
+function drawImageEdit() {
+    const img = imgEdit.img;
+    if (!img) return;
+    const canvas = $('#imgedit-canvas');
+    const quarter = imgEdit.rot % 180 !== 0;
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    canvas.width = quarter ? h : w;
+    canvas.height = quarter ? w : h;
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((imgEdit.rot * Math.PI) / 180);
+    ctx.scale(imgEdit.flipH ? -1 : 1, imgEdit.flipV ? -1 : 1);
+    ctx.drawImage(img, -w / 2, -h / 2);
+    ctx.restore();
+}
+
+async function saveImageEdit() {
+    if (!imgEdit.img) return;
+    const btn = $('#imgedit-save');
+    btn.disabled = true;
+    try {
+        const canvas = $('#imgedit-canvas');
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        if (!blob) throw new Error('生成图片失败');
+        const base = (imgEdit.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+        const file = new File([blob], `${base}.jpg`, { type: 'image/jpeg' });
+        const record = await uploadOne(file);
+        if (!record) throw new Error('保存失败');
+        const oldId = imgEdit.itemId;
+        state.editingImages = state.editingImages.map((img) => (
+            img.id === oldId ? { id: record.id, name: record.name } : img
+        ));
+        $('#modal-imgedit').hidden = true;
+        renderEditorImages();
+        toast('图片已更新', 'ok');
+        loadFiles().catch(() => {});
+    } catch (err) {
+        toast(err.message, 'error');
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 async function addImages(fileList) {
@@ -385,9 +451,10 @@ function fileItemHtml(file) {
                 </div>
             </div>
             <div class="item-actions">
+                <button class="btn btn-sm" data-act="open">打开</button>
                 <button class="btn btn-sm" data-act="send">发送</button>
-                <a class="btn btn-sm" href="/api/files/${encodeURIComponent(file.id)}/download"
-                   download="${escapeHtml(file.name)}">下载</a>
+                <button class="btn btn-sm btn-ghost" data-act="locate">所在目录</button>
+                <button class="btn btn-sm" data-act="download">下载</button>
                 <button class="btn btn-sm btn-danger" data-act="delete">删除</button>
             </div>
         </li>`;
@@ -498,8 +565,66 @@ async function addNoteImages() {
     toast(`已添加 ${files.length} 张图片`, 'ok');
 }
 
+function isAndroid() {
+    return !!(state.info && state.info.platform === 'Android');
+}
+
 async function onFileAction(id, act) {
-    if (act === 'send') {
+    const file = state.files.find((f) => f.id === id);
+    if (act === 'open') {
+        try {
+            const data = await api('/api/open-file', { method: 'POST', body: { file_id: id } });
+            if (data.opened !== false) return;
+            const openers = data.openers || [];
+            if (openers.length === 0) {
+                toast('这台设备上没有能打开这种文件的应用', 'error');
+                return;
+            }
+            const pkg = await pickOpener(openers, '打开文件：' + ((file && file.name) || ''));
+            if (!pkg) return;
+            await api('/api/open-file', { method: 'POST', body: { file_id: id, package: pkg } });
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    } else if (act === 'locate') {
+        try {
+            const data = await api('/api/reveal', { method: 'POST', body: { file_id: id } });
+            if (data.opened !== false) return;
+            const openers = data.openers || [];
+            if (openers.length === 0) {
+                toast('这台设备上没有可用的文件管理器', 'error');
+                return;
+            }
+            const pkg = await pickOpener(openers, '打开所在目录：' + (data.path || ''));
+            if (!pkg) return;
+            await api('/api/reveal', {
+                method: 'POST',
+                body: { file_id: id, package: pkg },
+            });
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    } else if (act === 'download') {
+        try {
+            if (isAndroid()) {
+                // 安卓 WebView 不处理 <a download>，交给后端复制到系统「下载」目录
+                const data = await api(`/api/files/${encodeURIComponent(id)}/save`, {
+                    method: 'POST',
+                    body: {},
+                });
+                toast(`已保存到下载目录：${data.name || (file && file.name) || ''}`, 'ok');
+                return;
+            }
+            const link = document.createElement('a');
+            link.href = `/api/files/${encodeURIComponent(id)}/download`;
+            link.download = (file && file.name) || '';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    } else if (act === 'send') {
         try {
             await send({ file_id: id }, '文件');
         } catch (err) {
@@ -659,21 +784,57 @@ async function chooseCurrentDir() {
     }
 }
 
+/* 选择打开方式（安卓）：后端返回可用的外部应用，用户点哪个就用哪个打开 */
+let openWithResolver = null;
+
+function pickOpener(openers, targetLabel) {
+    $('#openwith-target').textContent = targetLabel || '';
+    $('#openwith-list').innerHTML = openers.map((item) => `
+        <button type="button" class="btn openwith-item" data-pkg="${escapeHtml(item.package)}">
+            ${escapeHtml(item.label || item.package)}
+        </button>`).join('');
+    $('#modal-openwith').hidden = false;
+    return new Promise((resolve) => { openWithResolver = resolve; });
+}
+
+function closeOpenWith(pkg) {
+    $('#modal-openwith').hidden = true;
+    const resolve = openWithResolver;
+    openWithResolver = null;
+    if (resolve) resolve(pkg);
+}
+
 async function openStorageDir() {
-    // 桌面：系统文件管理器；安卓：尝试唤起外部文件管理器（系统文档/自带文件管理），
-    // 没有能处理的应用时退回应用内浏览页
+    // 桌面：系统文件管理器直接开。安卓：先拿到外部应用列表，弹窗选一个打开；
+    // 没有可用应用时退回应用内浏览页
+    const fallback = () => {
+        if (!$('#modal-settings').hidden) {
+            dirState.fromSettings = true;
+            $('#modal-settings').hidden = true;
+        }
+        openDirBrowser();
+    };
     try {
         const data = await api('/api/reveal', { method: 'POST', body: {} });
         if (data.opened !== false) return;
+        const openers = data.openers || [];
+        if (openers.length > 0) {
+            const pkg = await pickOpener(openers, '打开储存目录：' + (data.path || ''));
+            if (!pkg) return;
+            const result = await api('/api/reveal', {
+                method: 'POST',
+                body: { package: pkg },
+            });
+            if (result.opened !== false) return;
+            toast('用这个应用没能打开，已切换到应用内浏览', 'error');
+            fallback();
+            return;
+        }
     } catch (err) {
         toast(err.message, 'error');
         return;
     }
-    if (!$('#modal-settings').hidden) {
-        dirState.fromSettings = true;
-        $('#modal-settings').hidden = true;
-    }
-    openDirBrowser();
+    fallback();
 }
 
 /* ---------------- 设置 ---------------- */
@@ -684,10 +845,15 @@ async function openSettings() {
         $('#set-name').value = data.device_name || '';
         $('#set-code').value = data.pairing_code || '';
         // 旧版本可能存过 :private:，现在没有这个选项了，按默认位置处理
+        const info = state.info || {};
+        $('#about-version').textContent = 'v' + (info.version || '—');
+        if (info.homepage) $('#about-home').dataset.url = info.homepage;
+        $('#about-update-msg').textContent = '';
+
         state.saveRootRaw = (data.save_root === ':private:' ? '' : data.save_root) || '';
         renderSaveRoot(data.save_root_info || (state.info && state.info.save_root) || {});
         $('#modal-settings').hidden = false;
-        $('#set-name').focus();
+        // 不自动 focus 设备名输入框：手机上打开设置会立刻弹出键盘挡住下半部分
     } catch (err) {
         toast(err.message, 'error');
     }
@@ -764,6 +930,52 @@ function bindEvents() {
     $('#btn-settings').addEventListener('click', openSettings);
     $('#btn-settings-cancel').addEventListener('click', () => { $('#modal-settings').hidden = true; });
     $('#btn-settings-save').addEventListener('click', saveSettings);
+
+    async function openExternal(url) {
+        if (!url) return;
+        try {
+            await api('/api/open-url', { method: 'POST', body: { url } });
+        } catch (err) {
+            toast(err.message, 'error');
+        }
+    }
+
+    $('#about-home').addEventListener('click', (event) => {
+        event.preventDefault();
+        openExternal(event.currentTarget.dataset.url || (state.info && state.info.homepage));
+    });
+
+    $('#btn-check-update').addEventListener('click', async () => {
+        const btn = $('#btn-check-update');
+        const msg = $('#about-update-msg');
+        btn.disabled = true;
+        btn.textContent = '检查中…';
+        msg.textContent = '';
+        try {
+            const result = await api('/api/update');
+            if (result.error) {
+                msg.textContent = result.message || '查询失败';
+            } else if (result.has_update) {
+                msg.innerHTML = `发现新版本 <b>${escapeHtml(result.latest)}</b>，`;
+                const link = document.createElement('a');
+                link.href = '#';
+                link.className = 'about-link';
+                link.textContent = '去下载';
+                link.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    openExternal(result.url);
+                });
+                msg.appendChild(link);
+            } else {
+                msg.textContent = result.message || '已经是最新版本';
+            }
+        } catch (err) {
+            msg.textContent = err.message;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '检查更新';
+        }
+    });
     $('#set-save-root').addEventListener('input', (event) => {
         // 手动输入即视为自定义位置
         state.saveRootRaw = event.target.value.trim();
@@ -836,7 +1048,7 @@ function bindEvents() {
             return;
         }
         // 点正文区域看全文；点图片交给放大逻辑，不重复弹窗
-        if (event.target.classList.contains('thumb-view')) return;
+        if (event.target.closest('.thumb-view, .thumb-del, .thumb-edit, .thumb')) return;
         const open = event.target.closest('[data-open]');
         if (open) openNoteView(open.dataset.open);
     });
@@ -883,11 +1095,36 @@ function bindEvents() {
     });
 
     $('#note-images').addEventListener('click', (event) => {
+        const editBtn = event.target.closest('.thumb-edit');
+        if (editBtn) {
+            const item = state.editingImages.find((img) => img.id === editBtn.dataset.id);
+            if (item) openImageEditor(item);
+            return;
+        }
         const btn = event.target.closest('.thumb-del');
         if (!btn) return;
         state.editingImages = state.editingImages.filter((img) => img.id !== btn.dataset.id);
         renderEditorImages();
     });
+
+    $('#imgedit-rot-l').addEventListener('click', () => {
+        imgEdit.rot = (imgEdit.rot + 270) % 360;
+        drawImageEdit();
+    });
+    $('#imgedit-rot-r').addEventListener('click', () => {
+        imgEdit.rot = (imgEdit.rot + 90) % 360;
+        drawImageEdit();
+    });
+    $('#imgedit-flip-h').addEventListener('click', () => {
+        imgEdit.flipH = !imgEdit.flipH;
+        drawImageEdit();
+    });
+    $('#imgedit-flip-v').addEventListener('click', () => {
+        imgEdit.flipV = !imgEdit.flipV;
+        drawImageEdit();
+    });
+    $('#imgedit-cancel').addEventListener('click', () => { $('#modal-imgedit').hidden = true; });
+    $('#imgedit-save').addEventListener('click', saveImageEdit);
 
     // 截图后直接粘贴进笔记：这是最常用的路径
     $('#note-content').addEventListener('paste', (event) => {
@@ -912,7 +1149,16 @@ function bindEvents() {
         event.target.value = '';
     });
 
-    $('#btn-export-notes').addEventListener('click', () => {
+    $('#btn-export-notes').addEventListener('click', async () => {
+        if (isAndroid()) {
+            try {
+                const data = await api('/api/notes/export?save=1');
+                toast(`已导出到下载目录：${data.path}`, 'ok');
+            } catch (err) {
+                toast(err.message, 'error');
+            }
+            return;
+        }
         const link = document.createElement('a');
         link.href = '/api/notes/export';
         link.download = '';
@@ -950,7 +1196,8 @@ function bindEvents() {
 
     // 点缩略图放大看，图片传送场景里这一步很常用
     document.addEventListener('click', (event) => {
-        const img = event.target.closest('.thumb-view');
+        if (event.target.closest && event.target.closest('.thumb-del, .thumb-edit')) return;
+        const img = event.target.closest && event.target.closest('.thumb-view, .thumb img');
         if (img) {
             const viewer = document.createElement('div');
             viewer.className = 'viewer';
@@ -959,9 +1206,15 @@ function bindEvents() {
             document.body.appendChild(viewer);
             return;
         }
-        const overlay = event.target.closest('.viewer');
+        const overlay = event.target.closest && event.target.closest('.viewer');
         if (overlay) overlay.remove();
     });
+
+    $('#openwith-list').addEventListener('click', (event) => {
+        const btn = event.target.closest('button[data-pkg]');
+        if (btn) closeOpenWith(btn.dataset.pkg);
+    });
+    $('#btn-openwith-cancel').addEventListener('click', () => closeOpenWith(null));
 
     $('#btn-code-cancel').addEventListener('click', () => closeCodeModal(null));
     $('#btn-code-save').addEventListener('click', () => closeCodeModal($('#code-input').value.trim()));

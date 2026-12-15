@@ -123,6 +123,16 @@
             </div>
             <p class="hint" id="save-root-hint">—</p>
         </div>
+        <div class="about">
+            <div class="about-row">
+                <span>MoeTransfer <b id="about-version">v—</b></span>
+                <a id="about-home" href="#" class="about-link">项目主页</a>
+                <button id="btn-check-update" class="btn btn-sm">检查更新</button>
+            </div>
+            <div class="about-row">
+                <span id="about-update-msg" class="muted"></span>
+            </div>
+        </div>
         <div class="modal-actions">
             <button id="btn-settings-cancel" class="btn btn-ghost">取消</button>
             <button id="btn-settings-save" class="btn btn-primary">保存</button>
@@ -157,6 +167,36 @@
         <div class="modal-actions">
             <button id="btn-mkdir-cancel" class="btn btn-ghost">取消</button>
             <button id="btn-mkdir-ok" class="btn btn-primary">创建</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal" id="modal-imgedit" hidden>
+    <div class="modal-box modal-wide">
+        <h3>编辑图片</h3>
+        <div class="imgedit-stage">
+            <canvas id="imgedit-canvas"></canvas>
+        </div>
+        <div class="imgedit-tools">
+            <button id="imgedit-rot-l" class="btn btn-sm">向左转</button>
+            <button id="imgedit-rot-r" class="btn btn-sm">向右转</button>
+            <button id="imgedit-flip-h" class="btn btn-sm">水平翻转</button>
+            <button id="imgedit-flip-v" class="btn btn-sm">垂直翻转</button>
+        </div>
+        <div class="modal-actions">
+            <button id="imgedit-cancel" class="btn btn-ghost">取消</button>
+            <button id="imgedit-save" class="btn btn-primary">保存</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal" id="modal-openwith" hidden>
+    <div class="modal-box">
+        <h3>选择打开方式</h3>
+        <p class="hint" id="openwith-target"></p>
+        <div class="openwith-list" id="openwith-list"></div>
+        <div class="modal-actions">
+            <button id="btn-openwith-cancel" class="btn btn-ghost">取消</button>
         </div>
     </div>
 </div>

@@ -165,52 +165,6 @@ def request_all_files_access() -> bool:
     return False
 
 
-def open_folder_externally(path: str) -> bool:
-    """尝试用外部文件管理器打开目录。
-
-    系统文档界面（DocumentsUI）接受 content://…/document/primary%3A路径
-    加上 vnd.android.document/directory 类型，会直接定位到该目录。
-    华为/小米等自带文件管理器通常也注册了这个入口。没有应用能处理时返回
-    False，由调用方退回应用内浏览页。
-    """
-    raw = str(path or '').replace('\\', '/').rstrip('/')
-    prefix = '/storage/emulated/0'
-    if not raw.startswith(prefix):
-        return False
-    rel = raw[len(prefix):].lstrip('/')
-    result = {'ok': False}
-
-    def _open() -> None:
-        try:
-            from urllib.parse import quote
-            from jnius import autoclass  # type: ignore
-            activity = autoclass('org.kivy.android.PythonActivity').mActivity
-            Intent = autoclass('android.content.Intent')
-            Uri = autoclass('android.net.Uri')
-            doc_id = 'primary:' + rel if rel else 'primary:'
-            uri = Uri.parse(
-                'content://com.android.externalstorage.documents/document/'
-                + quote(doc_id, safe='')
-            )
-            intent = Intent(Intent.ACTION_VIEW)
-            intent.setDataAndType(uri, 'vnd.android.document/directory')
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(intent)
-            result['ok'] = True
-        except Exception:
-            result['ok'] = False
-
-    _run_on_ui_thread(_open)
-    if not result['ok']:
-        # 某些 p4a 版本里 run_on_ui_thread 是投递式，等一小会看结果
-        import time
-        for _ in range(10):
-            time.sleep(0.05)
-            if result['ok']:
-                break
-    return bool(result['ok'])
-
-
 def acquire_multicast_lock() -> bool:
     """持有 WifiManager.MulticastLock，保证设备发现能收到 UDP 广播。
 

@@ -47,6 +47,30 @@ def _friendly_save_error(exc: Exception) -> str:
     return f'保存失败：{exc}'
 
 
+def _downloads_dir() -> Path:
+    """系统「下载」目录：安卓是共享存储根下的 Download，桌面取 ~/Downloads。"""
+    if platform_label() == 'Android':
+        return Path('/storage/emulated/0/Download')
+    return Path.home() / 'Downloads'
+
+
+def _unique_path(directory: Path, filename: str) -> Path:
+    """重名自动加序号：名字 (1).ext"""
+    candidate = directory / filename
+    if not candidate.exists():
+        return candidate
+    stem, dot, suffix = filename.rpartition('.')
+    if not dot:
+        stem, suffix = filename, ''
+    index = 1
+    while True:
+        name = f'{stem} ({index})' + ('.' + suffix if suffix else '')
+        candidate = directory / name
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
 def _browse_roots(store: TransferStore) -> List[Path]:
     """目录浏览允许到达的根。
 
@@ -262,7 +286,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({'ok': True, 'notes': self.store.list_notes(since)})
             return
         if path == '/api/notes/export':
-            self._export_notes()
+            self._export_notes(save_to_downloads=bool(query.get('save')))
             return
         if path == '/api/files':
             direction = (query.get('direction') or [None])[0]
@@ -334,6 +358,15 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == '/api/pick-file':
             self._pick_file()
+            return
+
+        if path.startswith('/api/files/') and path.endswith('/save'):
+            file_id = path[len('/api/files/'):-len('/save')]
+            self._save_file_copy(file_id)
+            return
+
+        if path == '/api/open-file':
+            self._open_file()
             return
 
         if path == '/api/browse/mkdir':
@@ -533,6 +566,21 @@ class _Handler(BaseHTTPRequestHandler):
         requested = str(data.get('path') or '').strip()
         root = self.store.save_root().resolve()
         target = str(root)
+        file_id = str(data.get('file_id') or '').strip()
+        if file_id:
+            # 打开某个文件所在的目录
+            path = self.store.file_path(file_id)
+            if not path or not path.exists():
+                self._error(404, '本地找不到这个文件')
+                return
+            try:
+                folder = path.resolve().parent
+                folder.relative_to(root)
+            except (OSError, ValueError):
+                self._error(400, '这个文件不在储存目录里')
+                return
+            target = str(folder)
+            requested = ''
         if requested:
             try:
                 candidate = Path(requested).expanduser().resolve()
@@ -545,13 +593,19 @@ class _Handler(BaseHTTPRequestHandler):
                 return
 
         if platform_label() == 'Android':
-            opened = False
-            try:
-                from backend.platforms.impl.mobile.android_impl import open_folder_externally
-                opened = bool(open_folder_externally(target))
-            except Exception:
-                opened = False
-            self._json({'ok': True, 'path': target, 'opened': opened})
+            # 先返回可用的打开方式列表，界面弹窗让用户选；带 package 才是真正启动。
+            # 直接把系统 chooser 丢出去的话，华为等 ROM 会把自带文件管理/ZArchiver
+            # 等折叠到第二页，用户以为「应用不全」。
+            package = str(data.get('package') or '').strip()
+            from backend.platforms.impl.mobile import android_openers
+            if package:
+                opened = android_openers.launch_opener(package, target)
+                self._json({'ok': True, 'path': target, 'opened': opened,
+                            'openers': []})
+                return
+            openers = android_openers.list_openers(target)
+            self._json({'ok': True, 'path': target, 'opened': False,
+                        'openers': openers})
             return
 
         try:
@@ -696,8 +750,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._json({'ok': True, 'path': str(new_dir)})
 
-    def _export_notes(self) -> None:
-        """把全部笔记导出成一个 zip：每条笔记一个 txt，引用的图片放进 images/。"""
+    def _build_notes_zip(self) -> tuple:
+        """生成笔记导出 zip 临时文件；返回 (路径, 时间戳)。"""
         import tempfile
         import time
         import zipfile
@@ -762,14 +816,46 @@ class _Handler(BaseHTTPRequestHandler):
                             suffix += 1
                         used.add(arc)
                         zf.write(path, arc)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+        return tmp_path, stamp
+
+    def _export_notes(self, save_to_downloads: bool = False) -> None:
+        """把全部笔记导出成一个 zip：每条笔记一个 txt，引用的图片放进 images/。
+
+        save_to_downloads=True 时不回传字节流，而是把 zip 存到系统「下载」目录并
+        返回 JSON——安卓 WebView 不处理 <a download>，点了会毫无反应。
+        """
+        tmp_path = ''
+        try:
+            tmp_path, stamp = self._build_notes_zip()
+            filename = f'MoeTransfer-notes-{stamp}.zip'
+            if save_to_downloads:
+                target_dir = _downloads_dir() / 'MoeTransfer'
+                try:
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    self._error(500, _friendly_save_error(exc))
+                    return
+                target = _unique_path(target_dir, filename)
+                import shutil
+                try:
+                    shutil.copyfile(tmp_path, target)
+                except OSError as exc:
+                    self._error(500, _friendly_save_error(exc))
+                    return
+                self._json({'ok': True, 'path': str(target)})
+                return
 
             size = os.path.getsize(tmp_path)
             self.send_response(200)
             self.send_header('Content-Type', 'application/zip')
             self.send_header('Content-Length', str(size))
-            self.send_header(
-                'Content-Disposition',
-                f'attachment; filename="MoeTransfer-notes-{stamp}.zip"')
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
             self._cors()
             self.end_headers()
             with open(tmp_path, 'rb') as handle:
@@ -781,10 +867,80 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._error(500, f'导出失败：{exc}')
         finally:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    def _save_file_copy(self, file_id: str) -> None:
+        """把某个文件另存一份到系统「下载」目录（安卓 WebView 不能自己下载）。"""
+        path = self.store.file_path(file_id)
+        record = self.store.get_file(file_id)
+        if not path or not record or not path.is_file():
+            self._error(404, '本地找不到这个文件')
+            return
+        target_dir = _downloads_dir() / 'MoeTransfer'
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target = _unique_path(target_dir, record['name'])
+            import shutil
+            shutil.copyfile(path, target)
+        except OSError as exc:
+            self._error(500, _friendly_save_error(exc))
+            return
+        self._json({'ok': True, 'path': str(target), 'name': target.name})
+
+    def _open_file(self) -> None:
+        """用系统默认应用打开文件（只允许本机调用，且文件必须在储存目录内）。"""
+        if self.client_address[0] not in ('127.0.0.1', '::1'):
+            self._error(403, '只允许本机调用')
+            return
+        data = self._read_json()
+        file_id = str(data.get('file_id') or '').strip()
+        path = self.store.file_path(file_id) if file_id else None
+        record = self.store.get_file(file_id) if file_id else None
+        if not path or not record or not path.is_file():
+            self._error(404, '本地找不到这个文件')
+            return
+        try:
+            path.resolve().relative_to(self.store.save_root().resolve())
+        except (OSError, ValueError):
+            self._error(403, '只能打开储存目录里的文件')
+            return
+
+        mime = mimetypes.guess_type(record['name'])[0] or 'application/octet-stream'
+        if platform_label() == 'Android':
+            package = str(data.get('package') or '').strip()
+            from backend.platforms.impl.mobile import android_openers
+            if package:
+                if not android_openers.launch_opener(package, str(path), mime):
+                    self._error(400, '打开失败：这个应用不接受该文件')
+                    return
+                self._json({'ok': True, 'path': str(path), 'opened': True})
+                return
+            openers = android_openers.list_openers(str(path), mime)
+            if not openers:
+                self._error(400, '手机上没有能打开这种文件的应用')
+                return
+            self._json({'ok': True, 'path': str(path), 'opened': False,
+                        'openers': openers})
+            return
+
+        try:
+            import subprocess
+            import sys
+
+            if sys.platform == 'win32':
+                os.startfile(str(path))  # noqa: S606
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', str(path)])
+            else:
+                subprocess.Popen(['xdg-open', str(path)])
+        except Exception as exc:
+            self._error(500, f'打开文件失败：{exc}')
+            return
+        self._json({'ok': True, 'path': str(path)})
 
     def _do_send(self) -> None:
         """把本地的文件或笔记推给对端。

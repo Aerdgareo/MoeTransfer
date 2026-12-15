@@ -57,6 +57,11 @@ elif sys.platform == 'win32':
     # Windows 平台
     extra_hiddenimports = [
         'backend.platforms.impl.desktop.win_impl',
+        # 防火墙规则改用 COM 读写（HNetCfg.FwPolicy2），动态 Dispatch 需要的模块
+        'win32com',
+        'win32com.client',
+        'pythoncom',
+        'pywintypes',
     ]
     extra_exclude_modules = [
         'backend.platforms.impl.desktop.mac_impl',

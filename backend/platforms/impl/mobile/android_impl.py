@@ -100,6 +100,117 @@ def request_storage_permissions(callback: Optional[Callable[..., None]] = None) 
 _multicast_lock = None
 
 
+def _run_on_ui_thread(func: Callable[[], Any]) -> None:
+    """在 Android 主线程执行；拿不到 runnable 就直接执行。"""
+    try:
+        from android.runnable import run_on_ui_thread  # type: ignore
+        run_on_ui_thread(func)()
+    except Exception:
+        try:
+            func()
+        except Exception:
+            pass
+
+
+def has_all_files_access() -> bool:
+    """是否已拿到「所有文件访问权限」。
+
+    Android 11+ 的分区存储会拦掉对 /storage/emulated/0 下任意目录的直接写入
+    （Errno 1 Operation not permitted），需要 MANAGE_EXTERNAL_STORAGE 运行时授权。
+    Android 10 及以下没有这个限制，方法不存在时按已授权处理。
+    """
+    try:
+        from jnius import autoclass  # type: ignore
+        Environment = autoclass('android.os.Environment')
+        checker = getattr(Environment, 'isExternalStorageManager', None)
+        if checker is None:
+            return True
+        return bool(checker())
+    except Exception:
+        return True
+
+
+def request_all_files_access() -> bool:
+    """已授权返回 True；未授权则跳到系统「所有文件访问权限」页并返回 False。"""
+    if has_all_files_access():
+        return True
+    opened = {'value': False}
+
+    def _open() -> None:
+        try:
+            from jnius import autoclass  # type: ignore
+            activity = autoclass('org.kivy.android.PythonActivity').mActivity
+            Intent = autoclass('android.content.Intent')
+            Settings = autoclass('android.provider.Settings')
+            Uri = autoclass('android.net.Uri')
+            intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            intent.setData(Uri.parse('package:' + str(activity.getPackageName())))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+            opened['value'] = True
+            try:
+                Toast = autoclass('android.widget.Toast')
+                Toast.makeText(
+                    activity,
+                    '请打开「允许访问所有文件」，否则无法保存到储存目录',
+                    Toast.LENGTH_LONG,
+                ).show()
+            except Exception:
+                pass
+        except Exception:
+            opened['value'] = False
+
+    _run_on_ui_thread(_open)
+    # 跳到设置页后由用户自己开关，这里只能报告「还没授权」
+    return False
+
+
+def open_folder_externally(path: str) -> bool:
+    """尝试用外部文件管理器打开目录。
+
+    系统文档界面（DocumentsUI）接受 content://…/document/primary%3A路径
+    加上 vnd.android.document/directory 类型，会直接定位到该目录。
+    华为/小米等自带文件管理器通常也注册了这个入口。没有应用能处理时返回
+    False，由调用方退回应用内浏览页。
+    """
+    raw = str(path or '').replace('\\', '/').rstrip('/')
+    prefix = '/storage/emulated/0'
+    if not raw.startswith(prefix):
+        return False
+    rel = raw[len(prefix):].lstrip('/')
+    result = {'ok': False}
+
+    def _open() -> None:
+        try:
+            from urllib.parse import quote
+            from jnius import autoclass  # type: ignore
+            activity = autoclass('org.kivy.android.PythonActivity').mActivity
+            Intent = autoclass('android.content.Intent')
+            Uri = autoclass('android.net.Uri')
+            doc_id = 'primary:' + rel if rel else 'primary:'
+            uri = Uri.parse(
+                'content://com.android.externalstorage.documents/document/'
+                + quote(doc_id, safe='')
+            )
+            intent = Intent(Intent.ACTION_VIEW)
+            intent.setDataAndType(uri, 'vnd.android.document/directory')
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+            result['ok'] = True
+        except Exception:
+            result['ok'] = False
+
+    _run_on_ui_thread(_open)
+    if not result['ok']:
+        # 某些 p4a 版本里 run_on_ui_thread 是投递式，等一小会看结果
+        import time
+        for _ in range(10):
+            time.sleep(0.05)
+            if result['ok']:
+                break
+    return bool(result['ok'])
+
+
 def acquire_multicast_lock() -> bool:
     """持有 WifiManager.MulticastLock，保证设备发现能收到 UDP 广播。
 
@@ -338,6 +449,12 @@ class AndroidService(PlatformService):
         # 这样首次安装就能用 /storage/emulated/0/MoeTransfer 而不是私有目录。
         request_storage_permissions()
         acquire_multicast_lock()
+        # Android 11+ 还需要「所有文件访问权限」才写得进 /storage/emulated/0 下的
+        # 普通目录（用户自定义储存目录就落在这里）。先让位给上面的权限弹窗，
+        # 2 秒后再跳系统设置页；已授权时什么都不会发生。
+        if not has_all_files_access():
+            import threading
+            threading.Timer(2.0, request_all_files_access).start()
 
     def start_keyboard(self) -> None:
         pass

@@ -32,6 +32,21 @@ API_PREFIX = '/api/'
 DOWNLOAD_CHUNK = 256 * 1024
 
 
+def _friendly_save_error(exc: Exception) -> str:
+    """把落盘失败翻译成用户能看懂、知道怎么修的话。"""
+    import errno
+
+    code = getattr(exc, 'errno', None)
+    if isinstance(exc, PermissionError) or code in (errno.EACCES, errno.EPERM, errno.EROFS):
+        if platform_label() == 'Android':
+            return ('没有写入权限：请在系统设置里给 MoeTransfer 打开「所有文件访问权限」，'
+                    '或在设置里换一个储存目录')
+        return f'没有写入权限，请换一个储存目录：{exc}'
+    if code == errno.ENOSPC:
+        return '磁盘空间不足，保存失败'
+    return f'保存失败：{exc}'
+
+
 def _browse_roots(store: TransferStore) -> List[Path]:
     """目录浏览允许到达的根。
 
@@ -222,7 +237,7 @@ class _Handler(BaseHTTPRequestHandler):
                 'requires_code': bool(self.store.pairing_code()),
                 'data_dir': str(self.store.root),
                 'save_root': storage.describe(self.store.get_setting('save_root'), self.store.root),
-                'can_reveal': platform_label() != 'Android',
+                'can_reveal': True,
                 'can_pick_file': platform_label() == 'Android',
                 'stats': self.store.stats(),
             })
@@ -245,6 +260,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == '/api/notes':
             since = (query.get('since') or [None])[0]
             self._json({'ok': True, 'notes': self.store.list_notes(since)})
+            return
+        if path == '/api/notes/export':
+            self._export_notes()
             return
         if path == '/api/files':
             direction = (query.get('direction') or [None])[0]
@@ -309,13 +327,17 @@ class _Handler(BaseHTTPRequestHandler):
                     direction=direction, peer=peer,
                 )
             except Exception as exc:  # 磁盘满、权限不足等
-                self._error(500, f'保存失败: {exc}')
+                self._error(500, _friendly_save_error(exc))
                 return
             self._json({'ok': True, 'file': record})
             return
 
         if path == '/api/pick-file':
             self._pick_file()
+            return
+
+        if path == '/api/browse/mkdir':
+            self._mkdir()
             return
 
         if path == '/api/open-url':
@@ -486,7 +508,7 @@ class _Handler(BaseHTTPRequestHandler):
                     )
                 records.append(record)
             except Exception as exc:
-                self._error(500, f'保存所选文件失败：{exc}')
+                self._error(500, _friendly_save_error(exc))
                 return
             finally:
                 try:
@@ -497,16 +519,14 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({'ok': True, 'files': records})
 
     def _reveal_data_dir(self) -> None:
-        """在文件管理器里打开数据目录。
+        """打开储存目录：桌面用系统文件管理器，安卓尝试唤起外部文件管理器。
 
         只允许本机调用：这是个能拉起系统程序的动作，不能让局域网里的设备触发。
-        安卓没有「文件管理器定位到某路径」的通用能力，直接拒绝。
+        安卓无法保证一定有能定位到某目录的文件管理器，尝试失败时返回
+        opened=False，由界面退回应用内浏览页。
         """
         if self.client_address[0] not in ('127.0.0.1', '::1'):
             self._error(403, '只允许本机调用')
-            return
-        if platform_label() == 'Android':
-            self._error(400, '移动端无法打开文件夹')
             return
 
         data = self._read_json()
@@ -523,6 +543,17 @@ class _Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._error(400, '只能打开当前储存目录里的位置')
                 return
+
+        if platform_label() == 'Android':
+            opened = False
+            try:
+                from backend.platforms.impl.mobile.android_impl import open_folder_externally
+                opened = bool(open_folder_externally(target))
+            except Exception:
+                opened = False
+            self._json({'ok': True, 'path': target, 'opened': opened})
+            return
+
         try:
             import subprocess
             import sys
@@ -536,7 +567,7 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._error(500, f'打开文件夹失败: {exc}')
             return
-        self._json({'ok': True, 'path': target})
+        self._json({'ok': True, 'path': target, 'opened': True})
 
     def _browse_target(self, raw: str):
         """把请求里的路径收敛到允许范围；返回 (目标, 根列表)，非法时返回 (False, 根列表)。"""
@@ -628,6 +659,132 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(404, '文件不存在')
             return
         self._send_path(target, target.name)
+
+    def _mkdir(self) -> None:
+        """目录选择页里「新建文件夹」。
+
+        只允许本机调用；父目录必须落在允许浏览的范围内，名字里不允许出现
+        路径分隔符等非法字符，避免被拿来在其他位置创建目录。
+        """
+        if self.client_address[0] not in ('127.0.0.1', '::1'):
+            self._error(403, '只允许本机调用')
+            return
+        data = self._read_json()
+        parent_raw = str(data.get('parent') or '').strip()
+        name = str(data.get('name') or '').strip()
+        if not name:
+            self._error(400, '请输入文件夹名称')
+            return
+        if (len(name) > 80 or any(ch in name for ch in '<>:"/\\|?*\x00\x1f')
+                or name in ('.', '..') or name.strip() != name):
+            self._error(400, '文件夹名称不合法（不能包含 / \\ : * ? " < > |）')
+            return
+        target, _roots = self._browse_target(parent_raw)
+        if target is False:
+            return
+        if target is None or not target.is_dir():
+            self._error(400, '先进入一个目录，再新建文件夹')
+            return
+        new_dir = target / name
+        try:
+            new_dir.mkdir(exist_ok=False)
+        except FileExistsError:
+            self._error(400, '同名文件夹已存在')
+            return
+        except OSError as exc:
+            self._error(400, f'新建文件夹失败：{exc}')
+            return
+        self._json({'ok': True, 'path': str(new_dir)})
+
+    def _export_notes(self) -> None:
+        """把全部笔记导出成一个 zip：每条笔记一个 txt，引用的图片放进 images/。"""
+        import tempfile
+        import time
+        import zipfile
+
+        notes = self.store.list_notes()
+        stamp = time.strftime('%Y%m%d-%H%M')
+        tmp = tempfile.NamedTemporaryFile(prefix='moetransfer_notes_', suffix='.zip',
+                                          delete=False)
+        tmp_path = tmp.name
+        tmp.close()
+
+        def _safe_filename(text: str, fallback: str) -> str:
+            cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', text or '').strip('. ')
+            return (cleaned or fallback)[:48]
+
+        try:
+            with zipfile.ZipFile(tmp_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                if not notes:
+                    zf.writestr('说明.txt', '还没有笔记，所以这里是空的。\n')
+                used: set = set()
+                for index, note in enumerate(notes, 1):
+                    content = note.get('content') or ''
+                    title = (note.get('title') or '').strip()
+                    first_line = next((line.strip() for line in content.splitlines()
+                                       if line.strip()), '')
+                    display = title or first_line[:30] or '无标题'
+                    stem = f'{index:03d}-{_safe_filename(display, "无标题")}'
+                    name = stem + '.txt'
+                    suffix = 2
+                    while name in used:
+                        name = f'{stem}-{suffix}.txt'
+                        suffix += 1
+                    used.add(name)
+
+                    images = note.get('images') or []
+                    lines = [f'标题：{display}']
+                    when = note.get('updated_at') or note.get('created_at') or ''
+                    if when:
+                        lines.append(f'时间：{when}')
+                    if note.get('peer'):
+                        lines.append(f'来源：{note["peer"]}')
+                    lines.append('')
+                    lines.append(content)
+                    if images:
+                        lines.append('')
+                        lines.append('图片：')
+                        for fid in images:
+                            record = self.store.get_file(fid)
+                            if record:
+                                lines.append(f'  images/{record["name"]}')
+                    zf.writestr(name, '\n'.join(lines) + '\n')
+
+                    for fid in images:
+                        record = self.store.get_file(fid)
+                        path = self.store.file_path(fid) if record else None
+                        if not record or not path or not path.is_file():
+                            continue
+                        arc = 'images/' + _safe_filename(record['name'], 'image')
+                        suffix = 2
+                        while arc in used:
+                            arc = f'images/{suffix}-{_safe_filename(record["name"], "image")}'
+                            suffix += 1
+                        used.add(arc)
+                        zf.write(path, arc)
+
+            size = os.path.getsize(tmp_path)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/zip')
+            self.send_header('Content-Length', str(size))
+            self.send_header(
+                'Content-Disposition',
+                f'attachment; filename="MoeTransfer-notes-{stamp}.zip"')
+            self._cors()
+            self.end_headers()
+            with open(tmp_path, 'rb') as handle:
+                while True:
+                    chunk = handle.read(DOWNLOAD_CHUNK)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except Exception as exc:
+            self._error(500, f'导出失败：{exc}')
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
     def _do_send(self) -> None:
         """把本地的文件或笔记推给对端。

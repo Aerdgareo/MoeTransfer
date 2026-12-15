@@ -26,6 +26,9 @@
 
 * { box-sizing: border-box; }
 
+/* 触摸屏上别给按钮留灰色高亮块，也别留蓝色焦点框 */
+html, button, a, .tab, .peer-list li, .dir-item { -webkit-tap-highlight-color: transparent; }
+
 /* 作者样式里的 display 会盖掉 [hidden] 的默认行为（弹窗、拖放进度都靠它隐藏） */
 [hidden] { display: none !important; }
 
@@ -170,6 +173,15 @@ body {
     font-size: 13px;
     cursor: pointer;
     white-space: nowrap;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+/* 指针点击/长按松手后不要留下蓝色焦点框；键盘 Tab 聚焦时仍给可见轮廓 */
+.btn:focus, .tab:focus { outline: none; }
+.btn:focus-visible, .tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
 }
 
 .btn:hover { border-color: var(--accent); }
@@ -214,7 +226,19 @@ body {
 }
 
 .dropzone.is-over { border-color: var(--accent); background: rgba(76, 132, 255, .06); }
-.dropzone p { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.dropzone p { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
+.dropzone p.muted { font-size: 11px; opacity: .8; margin: 0; }
+
+/* 手机上没有拖放操作，整个拖放区不显示 */
+body.is-mobile #dropzone { display: none; }
+
+.list-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 14px 0 8px;
+    flex-wrap: wrap;
+}
 
 .upload-progress { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 

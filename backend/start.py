@@ -189,20 +189,27 @@ def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
             store.set_setting('save_root', storage.PRIVATE_MARK)
             backend_logger.info(f'收件目录: {storage.ensure_layout(store.save_root())}')
 
-        # 桌面端需要放行端口，否则同一 WiFi 下的手机连不进来
-        if not is_mobile_platform():
-            try:
-                granted, note = service.add_firewall_rule(server.port)
-                backend_logger.info(f'防火墙: {"已放行" if granted else "未放行"} {note}')
-            except Exception as exc:
-                backend_logger.warning(f'配置防火墙失败（不影响本机使用）: {exc}')
-
         try:
             win.set_title(f'MoeTransfer · {local_ip()}:{server.port}')
             win.load_url(server.url)
         except Exception as exc:
             backend_logger.error(f'加载界面失败: {exc}', exc_info=True)
             _show_error(win, f'界面加载失败：{exc}')
+
+        # 防火墙检查放到窗口显示之后的后台线程：必要时会弹 UAC 并等用户点击，
+        # 放在启动路径上同步等会让用户以为「exe 启动不了」。
+        if not is_mobile_platform():
+            import threading
+
+            def _setup_firewall() -> None:
+                try:
+                    granted, note = service.add_firewall_rule(server.port)
+                    backend_logger.info(f'防火墙: {"已放行" if granted else "未放行"} {note}')
+                except Exception as exc:
+                    backend_logger.warning(f'配置防火墙失败（不影响本机使用）: {exc}')
+
+            threading.Thread(target=_setup_firewall, daemon=True,
+                             name='firewall-setup').start()
 
     try:
         webview.start(lazy_initialize, window, private_mode=False, debug=False)

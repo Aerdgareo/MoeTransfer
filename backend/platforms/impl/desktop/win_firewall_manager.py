@@ -7,20 +7,20 @@
 表现为「程序里一切正常，但手机就是找不到电脑、也连不上」。升级换名后的 exe
 会再生成一条新的 Block，所以这个问题会反复出现。
 
-因此启动时的处理顺序是：
-1. 读取当前规则，判断是否已有针对本程序的 Block，以及 TCP/UDP 放行是否就位。
-2. 只有确实需要时才请求一次 UAC，一次性完成：删 Block、删过期的旧放行规则、
-   按当前端口重建 TCP 与 UDP 放行。
-3. 复查确认放行生效。
+实现上的两个教训：
+1. 读规则不要走 PowerShell。部分机器上（受执行策略/沙箱限制）`powershell
+   -EncodedCommand` 会安静地返回空，旧实现据此误判成「需要修复」，于是每次启动
+   都弹 UAC 并阻塞 30 秒，用户看到的就是「exe 启动不了」。这里改用 Windows
+   防火墙 COM 接口（HNetCfg.FwPolicy2），语言无关、无子进程、读取很快。
+2. 修复动作（必要时一次 UAC）不能在启动路径上同步等待。由调用方放到后台线程，
+   窗口先正常显示；拿不到权限就安静记录，不阻塞也不反复弹。
 
-放行规则刻意按**端口**而不是按程序名绑定：按程序绑的话，用户升级到新版本 exe
-后规则就失效了，又会弹一次 UAC。
+放行规则按**端口**而不是按程序名绑定：按程序绑的话，用户升级到新版本 exe 后规则
+就失效了，又会弹一次 UAC。
 """
-import base64
-import json
 import os
 import subprocess
-import sys
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.utils.logger import LogManager
@@ -28,6 +28,12 @@ from backend.utils.logger import LogManager
 DEFAULT_UDP_PORTS = (8788,)
 ALLOW_RULE_NAME = 'MoeTransfer'
 ALLOW_RULE_NAME_UDP = 'MoeTransfer Discovery'
+
+# 防火墙 COM 常量
+_NET_FW_ACTION_BLOCK = 0
+_NET_FW_ACTION_ALLOW = 1
+_NET_FW_DIRECTION_IN = 1
+_PROTOCOL_NAMES = {6: 'tcp', 17: 'udp', 256: 'any'}
 
 
 def is_admin() -> bool:
@@ -37,20 +43,6 @@ def is_admin() -> bool:
         return ctypes.windll.shell32.IsUserAnAdmin() != 0
     except Exception:
         return False
-
-
-def _run_powershell(script: str, timeout: int = 25) -> str:
-    """执行 PowerShell；用 -EncodedCommand 避免任何引号/编码问题。
-
-    统一用 UTF-16LE + base64 传脚本，脚本里可以放心使用中文路径和单双引号。
-    """
-    encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
-    proc = subprocess.run(
-        ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-         '-EncodedCommand', encoded],
-        capture_output=True, timeout=timeout,
-    )
-    return proc.stdout.decode('utf-8', 'replace')
 
 
 class FirewallManager(LogManager):
@@ -63,99 +55,91 @@ class FirewallManager(LogManager):
         self.port = port
         self.udp_ports = tuple(udp_ports) if udp_ports else DEFAULT_UDP_PORTS
 
-    # ---------------- 读取现状 ----------------
+    # ---------------- 读取现状（COM，语言无关） ----------------
 
-    def _snapshot(self) -> Dict[str, List[Dict[str, Any]]]:
-        """只查两类规则，且在 PowerShell 侧过滤，避免逐条 RPC 卡住。
+    def _snapshot(self) -> Optional[Dict[str, List[Any]]]:
+        """只收集与本应用相关的入站规则。
 
-        - 入站 Block：通常只有几条（Windows 为用户点过「阻止」的程序生成）
-        - 本应用的 Allow：按显示名前缀过滤，最多两条
+        先看名字再做其它 COM 属性访问：规则总数上千条，逐条读全部属性会明显变慢。
+        Windows 为 exe 生成的阻止规则名就是 exe 文件名，含 moetransfer。
+        返回 None 表示读取失败（此时不触发任何修复动作）。
         """
-        script = (
-            "$ErrorActionPreference='SilentlyContinue';"
-            # 只看名字带 moetransfer 的阻止规则：Windows 为用户「阻止」过的程序
-            # 生成的规则名就是 exe 文件名，命中名字即可，避免逐条取程序路径（很慢）
-            "$b=@(Get-NetFirewallRule -Direction Inbound -Action Block |"
-            "  Where-Object { $_.DisplayName -match 'moetransfer' } | ForEach-Object {"
-            "  [pscustomobject]@{ name=[string]$_.DisplayName;"
-            "    enabled=[string]$_.Enabled }"
-            "});"
-            f"$a=@(Get-NetFirewallRule -Direction Inbound -Action Allow"
-            f" -DisplayName '{self.rule_name}*' | ForEach-Object {{"
-            "  $pf=$_|Get-NetFirewallPortFilter;"
-            "  [pscustomobject]@{"
-            "    name=[string]$_.DisplayName;"
-            "    enabled=[string]$_.Enabled;"
-            "    protocol=[string]$pf.Protocol;"
-            "    ports=(@($pf.LocalPort) -join ',')"
-            "  }"
-            "});"
-            "@{block=$b;allow=$a}|ConvertTo-Json -Compress -Depth 4"
-        )
         try:
-            raw = _run_powershell(script).strip()
+            import win32com.client  # type: ignore
+            policy = win32com.client.Dispatch('HNetCfg.FwPolicy2')
+            rules = policy.Rules
         except Exception as exc:
-            self.get_logger.warning(f'[防火墙] 读取规则失败: {exc}')
-            return {'block': [], 'allow': []}
-        if not raw:
-            return {'block': [], 'allow': []}
+            self.get_logger.info(
+                f'[防火墙] 读取规则不可用（{exc.__class__.__name__}），跳过自动放行')
+            return None
+
+        block: List[str] = []
+        allow: List[Dict[str, Any]] = []
         try:
-            data = json.loads(raw)
-        except ValueError:
-            self.get_logger.warning('[防火墙] 规则输出无法解析，跳过自动放行')
-            return {'block': [], 'allow': []}
-        if not isinstance(data, dict):
-            return {'block': [], 'allow': []}
-
-        def _as_list(value: Any) -> List[Dict[str, Any]]:
-            if isinstance(value, dict):
-                return [value]
-            return [item for item in (value or []) if isinstance(item, dict)]
-
-        return {'block': _as_list(data.get('block')),
-                'allow': _as_list(data.get('allow'))}
+            for rule in rules:
+                try:
+                    name = str(rule.Name or '')
+                except Exception:
+                    continue
+                if 'moetransfer' not in name.lower():
+                    continue
+                try:
+                    if int(rule.Direction or 0) != _NET_FW_DIRECTION_IN:
+                        continue
+                    action = int(rule.Action)
+                    enabled = bool(rule.Enabled)
+                except Exception:
+                    continue
+                if not enabled:
+                    continue
+                if action == _NET_FW_ACTION_BLOCK:
+                    block.append(name)
+                elif action == _NET_FW_ACTION_ALLOW:
+                    try:
+                        protocol = _PROTOCOL_NAMES.get(int(rule.Protocol or 256), 'any')
+                    except Exception:
+                        protocol = 'any'
+                    ports = str(getattr(rule, 'LocalPorts', '') or '')
+                    allow.append({
+                        'name': name,
+                        'enabled': enabled,
+                        'protocol': protocol,
+                        'ports': ports,
+                    })
+        except Exception as exc:
+            self.get_logger.info(
+                f'[防火墙] 遍历规则失败（{exc.__class__.__name__}），跳过自动放行')
+            return None
+        return {'block': sorted(set(block)), 'allow': allow}
 
     @staticmethod
     def _ports_of(rule: Dict[str, Any]) -> List[str]:
-        value = str(rule.get('ports') or '')
-        return [p.strip() for p in value.split(',') if p.strip()]
+        raw = str(rule.get('ports') or '')
+        return [part.strip() for part in raw.split(',') if part.strip()]
 
-    def _blocking_rules(self, state: Dict[str, List[Dict[str, Any]]]) -> List[str]:
-        """针对本程序的入站阻止规则（Windows 自动生成的那些）。
-
-        查询侧已按「名字含 moetransfer」筛过，这里再剔除被禁用的规则。
-        """
-        blocking = []
-        for rule in state.get('block', []):
-            if str(rule.get('enabled')).lower() not in ('true', '1'):
-                continue
-            blocking.append(str(rule.get('name') or ''))
-        return sorted(set(name for name in blocking if name))
-
-    def _allowed(self, state: Dict[str, List[Dict[str, Any]]]) -> Tuple[bool, bool]:
+    def _allowed(self, state: Dict[str, List[Any]]) -> Tuple[bool, bool]:
         """返回 (TCP 端口已放行, UDP 端口已放行)。"""
         tcp_ok = False
         udp_ports = {str(p) for p in self.udp_ports}
         udp_hit = set()
         for rule in state.get('allow', []):
-            if str(rule.get('enabled')).lower() not in ('true', '1'):
+            if not rule.get('enabled'):
                 continue
             ports = set(self._ports_of(rule))
             protocol = str(rule.get('protocol') or '').lower()
-            if str(self.port) in ports and protocol in ('tcp', '6', 'any', '256'):
+            if str(self.port) in ports and protocol in ('tcp', 'any'):
                 tcp_ok = True
-            if protocol in ('udp', '17', 'any', '256'):
+            if protocol in ('udp', 'any'):
                 udp_hit |= ports & udp_ports
         return tcp_ok, udp_ports.issubset(udp_hit)
 
     def _needs_fix(self) -> Tuple[bool, str]:
+        """是否需要修复；读取失败时按「不需要」处理，避免无意义的 UAC。"""
         state = self._snapshot()
-        if not state['block'] and not state['allow']:
-            # 一条都读不到，说明查询本身失败；交给 UAC 那一遍处理，避免误判为已放行
-            return True, '无法读取防火墙规则'
-        blocking = self._blocking_rules(state)
-        if blocking:
-            return True, '存在阻止规则: ' + ', '.join(blocking[:3])
+        if state is None:
+            return False, '无法读取防火墙规则，跳过自动放行'
+        if state['block']:
+            return True, '存在阻止规则: ' + ', '.join(state['block'][:3])
         tcp_ok, udp_ok = self._allowed(state)
         if not tcp_ok:
             return True, f'TCP {self.port} 未放行'
@@ -165,85 +149,104 @@ class FirewallManager(LogManager):
 
     # ---------------- 修复 ----------------
 
-    def _fix_script(self) -> str:
-        """删除阻止规则与过期放行规则，按当前端口重建放行。"""
-        udp_list = ','.join(str(p) for p in self.udp_ports)
-        script = (
-            "$ErrorActionPreference='SilentlyContinue';"
-            f"$tcp={int(self.port)};"
-            f"$udp='{udp_list}';"
-            "$prog=" + json.dumps(os.path.abspath(sys.executable)) + ";"
-            # 1. 清掉针对本程序的入站阻止规则（Block 优先于 Allow，必须先删）
-            "Get-NetFirewallRule -Direction Inbound | Where-Object {"
-            "  [string]$_.Action -eq 'Block' -and ("
-            "    $_.DisplayName -match 'moetransfer' -or"
-            "    (($_|Get-NetFirewallApplicationFilter).Program -eq $prog)"
-            "  )"
-            "} | Remove-NetFirewallRule;"
-            # 2. 删掉旧的放行规则（端口可能已变，如 8787 -> 18887）
-            "Get-NetFirewallRule -Direction Inbound | Where-Object {"
-            "  $_.DisplayName -eq '" + self.rule_name + "' -or"
-            "  $_.DisplayName -eq '" + ALLOW_RULE_NAME_UDP + "'"
-            "} | Remove-NetFirewallRule;"
-            # 3. 按端口重建，program 不绑定，升级换 exe 也不会失效
-            "New-NetFirewallRule -DisplayName '" + self.rule_name + "'"
-            " -Direction Inbound -Action Allow -Protocol TCP"
-            " -LocalPort $tcp -Profile Any | Out-Null;"
-            "New-NetFirewallRule -DisplayName '" + ALLOW_RULE_NAME_UDP + "'"
-            " -Direction Inbound -Action Allow -Protocol UDP"
-            " -LocalPort $udp -Profile Any | Out-Null;"
-        )
-        return script
+    @staticmethod
+    def _safe_name(name: str) -> str:
+        return ''.join(ch for ch in str(name) if ch not in '"\r\n%&|<>^')
 
-    def _run_elevated(self, script: str) -> Tuple[bool, str]:
-        """以管理员身份执行脚本（会弹一次 UAC）。"""
+    @staticmethod
+    def _write_batch(lines: List[str]) -> str:
+        """写一个纯 ASCII 批处理，避免任何编码/引号问题。"""
+        handle, path = tempfile.mkstemp(prefix='moetransfer_fw_', suffix='.bat')
+        with os.fdopen(handle, 'w', encoding='ascii', errors='replace') as fh:
+            fh.write('@echo off\r\n')
+            for line in lines:
+                fh.write(line + '\r\n')
+        return path
+
+    def _fix_lines(self) -> List[str]:
+        lines: List[str] = []
+        state = self._snapshot() or {'block': [], 'allow': []}
+        # 1. 删掉针对本应用的入站阻止规则（Block 优先于 Allow，必须先删）
+        for name in state.get('block', []):
+            lines.append(
+                f'netsh advfirewall firewall delete rule name="{self._safe_name(name)}" >nul 2>&1')
+        # 2. 删掉旧的放行规则（端口可能已变）
+        lines.append(
+            f'netsh advfirewall firewall delete rule name="{self._safe_name(self.rule_name)}" >nul 2>&1')
+        lines.append(
+            f'netsh advfirewall firewall delete rule name="{self._safe_name(ALLOW_RULE_NAME_UDP)}" >nul 2>&1')
+        # 3. 按当前端口重建
+        lines.append(
+            f'netsh advfirewall firewall add rule name="{self._safe_name(self.rule_name)}" '
+            f'dir=in action=allow protocol=TCP localport={int(self.port)} profile=any >nul 2>&1')
+        udp_list = ','.join(str(int(p)) for p in self.udp_ports)
+        lines.append(
+            f'netsh advfirewall firewall add rule name="{self._safe_name(ALLOW_RULE_NAME_UDP)}" '
+            f'dir=in action=allow protocol=UDP localport={udp_list} profile=any >nul 2>&1')
+        return lines
+
+    @staticmethod
+    def _run_hidden(bat_path: str) -> None:
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+        subprocess.run(['cmd', '/c', bat_path], startupinfo=startupinfo,
+                       capture_output=True, timeout=30)
+
+    def _run_elevated(self, bat_path: str) -> Tuple[bool, str]:
+        """以管理员身份运行批处理（弹一次 UAC）。"""
         import ctypes
         from ctypes import wintypes
 
-        encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
-        params = (f'-NoProfile -NonInteractive -ExecutionPolicy Bypass '
-                  f'-EncodedCommand {encoded}')
         shell_execute = ctypes.windll.shell32.ShellExecuteW
         shell_execute.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
                                   wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.INT]
         shell_execute.restype = wintypes.HINSTANCE
         self.get_logger.info('[防火墙] 需要管理员权限，正在弹出 UAC 提示…')
-        result = shell_execute(None, 'runas', 'powershell.exe', params, None, 0)
+        # 窗口可见：用户点了「是」之后能知道动作执行过了
+        result = shell_execute(None, 'runas', 'cmd.exe', f'/c "{bat_path}"', None, 1)
         if result <= 32:
             return False, f'未能获取管理员权限（代码 {result}）'
         return True, '已提交管理员操作'
 
     def ensure_rules(self) -> Tuple[bool, str]:
-        """确保 TCP/UDP 均已放行；必要时请求一次 UAC。"""
+        """确保 TCP/UDP 均已放行；必要时请求一次 UAC。可在后台线程调用。"""
         needed, reason = self._needs_fix()
         if not needed:
-            self.get_logger.info(f'[防火墙] 已放行 TCP {self.port} / UDP '
-                                 f'{",".join(str(p) for p in self.udp_ports)}')
+            self.get_logger.info(
+                f'[防火墙] {reason}（TCP {self.port} / UDP '
+                f'{",".join(str(p) for p in self.udp_ports)}）')
             return True, '防火墙已放行'
 
         self.get_logger.info(f'[防火墙] 需要修复：{reason}')
-        if is_admin():
-            _run_powershell(self._fix_script(), timeout=40)
-        else:
-            ok, message = self._run_elevated(self._fix_script())
-            if not ok:
-                self.get_logger.warning(f'[防火墙] {message}')
-                return False, message
+        bat_path = self._write_batch(self._fix_lines())
+        try:
+            if is_admin():
+                self._run_hidden(bat_path)
+            else:
+                ok, message = self._run_elevated(bat_path)
+                if not ok:
+                    self.get_logger.warning(f'[防火墙] {message}')
+                    return False, message
 
-        # 等用户在 UAC 上点「是」并让规则落地：轮询而不是固定 sleep，
-        # 用户点得慢也不会误判成失败
-        import time
-        still_needed, after = True, ''
-        for _ in range(10):
-            time.sleep(3)
-            still_needed, after = self._needs_fix()
-            if not still_needed:
-                break
-        if still_needed:
-            self.get_logger.warning(f'[防火墙] 修复后仍不满足：{after}')
-            return False, f'防火墙未生效（{after}）'
-        self.get_logger.info('[防火墙] [OK] 已放行 TCP/UDP')
-        return True, '防火墙已放行'
+            # 等用户在 UAC 上点「是」并让规则落地：轮询而不是固定 sleep
+            import time
+            still_needed, after = True, ''
+            for _ in range(15):
+                time.sleep(3)
+                still_needed, after = self._needs_fix()
+                if not still_needed:
+                    break
+            if still_needed:
+                self.get_logger.warning(f'[防火墙] 修复后仍不满足：{after}')
+                return False, f'防火墙未生效（{after}）'
+            self.get_logger.info('[防火墙] [OK] 已放行 TCP/UDP')
+            return True, '防火墙已放行'
+        finally:
+            try:
+                os.remove(bat_path)
+            except OSError:
+                pass
 
     # ---------------- 兼容旧接口 ----------------
 
@@ -255,22 +258,26 @@ class FirewallManager(LogManager):
 
     def remove_rule(self) -> Tuple[bool, str]:
         """删除本应用的放行规则（卸载/排障用）。"""
-        script = (
-            "$ErrorActionPreference='SilentlyContinue';"
-            "Get-NetFirewallRule -Direction Inbound | Where-Object {"
-            "  $_.DisplayName -eq '" + self.rule_name + "' -or"
-            "  $_.DisplayName -eq '" + ALLOW_RULE_NAME_UDP + "'"
-            "} | Remove-NetFirewallRule;"
-        )
-        if not is_admin():
-            ok, message = self._run_elevated(script)
-            if not ok:
-                return False, message
-            import time
-            time.sleep(3)
-        else:
-            _run_powershell(script)
-        return True, '防火墙规则已删除'
+        lines = [
+            f'netsh advfirewall firewall delete rule name="{self._safe_name(self.rule_name)}" >nul 2>&1',
+            f'netsh advfirewall firewall delete rule name="{self._safe_name(ALLOW_RULE_NAME_UDP)}" >nul 2>&1',
+        ]
+        bat_path = self._write_batch(lines)
+        try:
+            if is_admin():
+                self._run_hidden(bat_path)
+            else:
+                ok, message = self._run_elevated(bat_path)
+                if not ok:
+                    return False, message
+                import time
+                time.sleep(3)
+            return True, '防火墙规则已删除'
+        finally:
+            try:
+                os.remove(bat_path)
+            except OSError:
+                pass
 
     def get_rule_info(self) -> Dict[str, Any]:
         needed, reason = self._needs_fix()

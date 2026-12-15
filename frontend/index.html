@@ -53,18 +53,21 @@
                 </div>
             </div>
             <ul id="note-list" class="list"></ul>
+            <div class="list-tools">
+                <button id="btn-export-notes" class="btn btn-sm btn-ghost">导出笔记（zip）</button>
+                <span class="muted">每条笔记存成 txt，图片放进 zip 的 images 目录</span>
+            </div>
         </div>
 
         <div class="panel" id="panel-files" hidden>
             <div class="file-toolbar">
                 <button id="btn-pick" class="btn">选择文件</button>
-                <button id="btn-pick-image" class="btn">加图片</button>
                 <button id="btn-open-dir" class="btn btn-ghost">打开储存目录</button>
                 <input id="file-input" type="file" multiple hidden>
-                <input id="file-image-input" type="file" accept="image/*" multiple hidden>
             </div>
             <div id="dropzone" class="dropzone">
-                <p>把文件拖到这里</p>
+                <p>把文件拖到这里，或者点上面的「选择文件」</p>
+                <p class="muted">拖拽只在电脑版可用</p>
             </div>
             <div id="upload-progress" class="upload-progress" hidden>
                 <div class="upload-bar"><i id="upload-bar-fill"></i></div>
@@ -120,17 +123,6 @@
             </div>
             <p class="hint" id="save-root-hint">—</p>
         </div>
-        <div class="about">
-            <div class="about-row">
-                <span>MoeTransfer <b id="about-version">v—</b></span>
-                <a id="about-author" href="#" class="about-link">作者主页</a>
-                <a id="about-home" href="#" class="about-link">项目主页</a>
-            </div>
-            <div class="about-row">
-                <button id="btn-check-update" class="btn btn-sm">检查更新</button>
-                <span id="about-update-msg" class="muted"></span>
-            </div>
-        </div>
         <div class="modal-actions">
             <button id="btn-settings-cancel" class="btn btn-ghost">取消</button>
             <button id="btn-settings-save" class="btn btn-primary">保存</button>
@@ -145,12 +137,26 @@
         <div class="dir-tools">
             <button id="btn-dir-up" class="btn btn-sm">上级</button>
             <button id="btn-dir-roots" class="btn btn-sm btn-ghost">常见位置</button>
+            <button id="btn-dir-mkdir" class="btn btn-sm btn-ghost">新建文件夹</button>
             <span class="muted" id="dir-mode-hint"></span>
         </div>
         <ul id="dir-list" class="dir-list"></ul>
         <div class="modal-actions">
             <button id="btn-dir-cancel" class="btn btn-ghost">关闭</button>
             <button id="btn-dir-choose" class="btn btn-primary">选择此目录</button>
+        </div>
+    </div>
+</div>
+
+<div class="modal" id="modal-mkdir" hidden>
+    <div class="modal-box">
+        <h3>新建文件夹</h3>
+        <p class="hint" id="mkdir-parent"></p>
+        <input id="mkdir-name" class="input" type="text" maxlength="80" placeholder="文件夹名称"
+               autocomplete="off">
+        <div class="modal-actions">
+            <button id="btn-mkdir-cancel" class="btn btn-ghost">取消</button>
+            <button id="btn-mkdir-ok" class="btn btn-primary">创建</button>
         </div>
     </div>
 </div>

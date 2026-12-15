@@ -295,6 +295,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -307,9 +309,35 @@ jobs:
           cp artifacts/android/*.apk release/
           ls -lh release
 
+      - name: 提取本版本更新说明
+        # Release 页面的说明直接取 CHANGELOG.md 里 `## V<版本> ·` 这一节，
+        # 不再用自动生成的 commit 列表 —— 中文说明更能讲清楚「更新了什么」。
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          python3 - "$version" <<'PY'
+          import re, sys
+          from pathlib import Path
+          version = sys.argv[1]
+          text = Path('CHANGELOG.md').read_text(encoding='utf-8')
+          pattern = re.compile(r'^## V' + re.escape(version) + r'\b.*$', re.M)
+          match = pattern.search(text)
+          if not match:
+              print(f'CHANGELOG 里没找到 V{version} 小节，使用默认说明')
+              Path('release_body.md').write_text(f'V{version} 更新。\n', encoding='utf-8')
+              sys.exit(0)
+          start = match.start()
+          nxt = re.search(r'^## V', text[match.end():], re.M)
+          end = match.end() + nxt.start() if nxt else len(text)
+          body = text[start:end].strip() + '\n'
+          Path('release_body.md').write_text(body, encoding='utf-8')
+          print(body[:400])
+          PY
+
       - uses: softprops/action-gh-release@v2
         with:
           files: release/*
-          generate_release_notes: true
+          body_path: release_body.md
+          generate_release_notes: false
           # 不追加：同一 tag 反复发布时，默认行为会把说明一行行叠上去
           append_body: false

@@ -470,7 +470,7 @@ async function uploadFiles(fileList) {
 /* 安卓 WebView 不支持 <input type=file>，统一走后端 SAF 选择器，选完直接入库。
    kind='image' 时只让系统列出图片（笔记「加图片」用），否则是全部文件。 */
 async function pickFilesFromAndroid(kind) {
-    const btn = kind === 'image' ? $('#btn-pick-image') : $('#btn-pick');
+    const btn = kind === 'image' ? $('#btn-note-image') : $('#btn-pick');
     if (btn) btn.disabled = true;
     try {
         const data = await api('/api/pick-file', { method: 'POST', body: { kind: kind || '' } });
@@ -523,6 +523,40 @@ async function refreshInfo() {
         state.info = await api('/api/info');
     } catch (err) {
         // 拿不到就沿用旧值，不影响已经打开的面板
+    }
+}
+
+function closeMkdirModal() {
+    $('#modal-mkdir').hidden = true;
+}
+
+function openMkdirModal() {
+    if (!dirState.path) {
+        toast('先进入一个目录，再新建文件夹', 'error');
+        return;
+    }
+    $('#mkdir-parent').textContent = '位置：' + dirState.path;
+    $('#mkdir-name').value = '';
+    $('#modal-mkdir').hidden = false;
+    $('#mkdir-name').focus();
+}
+
+async function confirmMkdir() {
+    const name = $('#mkdir-name').value.trim();
+    if (!name) {
+        toast('请输入文件夹名称', 'error');
+        return;
+    }
+    try {
+        await api('/api/browse/mkdir', {
+            method: 'POST',
+            body: { parent: dirState.path, name },
+        });
+        closeMkdirModal();
+        toast(`已新建「${name}」`, 'ok');
+        await browseTo(dirState.path);
+    } catch (err) {
+        toast(err.message, 'error');
     }
 }
 
@@ -626,16 +660,19 @@ async function chooseCurrentDir() {
 }
 
 async function openStorageDir() {
-    if (state.info && state.info.can_reveal) {
-        try {
-            await api('/api/reveal', { method: 'POST', body: {} });
-        } catch (err) {
-            toast(err.message, 'error');
-        }
+    // 桌面：系统文件管理器；安卓：尝试唤起外部文件管理器（系统文档/自带文件管理），
+    // 没有能处理的应用时退回应用内浏览页
+    try {
+        const data = await api('/api/reveal', { method: 'POST', body: {} });
+        if (data.opened !== false) return;
+    } catch (err) {
+        toast(err.message, 'error');
         return;
     }
-    // 安卓没有「让文件管理器定位到某路径」的通用能力，改成应用内浏览
-    $('#modal-settings').hidden = true;
+    if (!$('#modal-settings').hidden) {
+        dirState.fromSettings = true;
+        $('#modal-settings').hidden = true;
+    }
     openDirBrowser();
 }
 
@@ -647,13 +684,6 @@ async function openSettings() {
         $('#set-name').value = data.device_name || '';
         $('#set-code').value = data.pairing_code || '';
         // 旧版本可能存过 :private:，现在没有这个选项了，按默认位置处理
-        const info = state.info || {};
-        $('#about-version').textContent = 'v' + (info.version || '—');
-        if (info.author) $('#about-author').textContent = info.author;
-        if (info.author_url) $('#about-author').dataset.url = info.author_url;
-        if (info.homepage) $('#about-home').dataset.url = info.homepage;
-        $('#about-update-msg').textContent = '';
-
         state.saveRootRaw = (data.save_root === ':private:' ? '' : data.save_root) || '';
         renderSaveRoot(data.save_root_info || (state.info && state.info.save_root) || {});
         $('#modal-settings').hidden = false;
@@ -712,6 +742,8 @@ async function boot() {
         $('#self-ver').textContent = 'v' + (state.info.version || '');
         $('#manual-addr').placeholder = `地址，如 192.168.1.9:${state.info.port}`;
         document.title = state.info.name + ' · MoeTransfer';
+        // 手机上没有拖拽，隐藏拖放区（CSS 用 body.is-mobile #dropzone 控制）
+        document.body.classList.toggle('is-mobile', state.info.platform === 'Android');
     } catch (err) {
         $('#self-addr').textContent = '服务未就绪';
     }
@@ -775,6 +807,12 @@ function bindEvents() {
         if (dirState.parent) browseTo(dirState.parent);
     });
     $('#btn-dir-roots').addEventListener('click', () => browseTo(''));
+    $('#btn-dir-mkdir').addEventListener('click', openMkdirModal);
+    $('#btn-mkdir-cancel').addEventListener('click', closeMkdirModal);
+    $('#btn-mkdir-ok').addEventListener('click', confirmMkdir);
+    $('#mkdir-name').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') confirmMkdir();
+    });
     $('#btn-dir-cancel').addEventListener('click', closeDirModal);
     $('#btn-dir-choose').addEventListener('click', chooseCurrentDir);
 
@@ -801,56 +839,6 @@ function bindEvents() {
         if (event.target.classList.contains('thumb-view')) return;
         const open = event.target.closest('[data-open]');
         if (open) openNoteView(open.dataset.open);
-    });
-
-    async function openExternal(url) {
-        if (!url) return;
-        try {
-            await api('/api/open-url', { method: 'POST', body: { url } });
-        } catch (err) {
-            toast(err.message, 'error');
-        }
-    }
-
-    $('#about-author').addEventListener('click', (event) => {
-        event.preventDefault();
-        openExternal(event.currentTarget.dataset.url);
-    });
-    $('#about-home').addEventListener('click', (event) => {
-        event.preventDefault();
-        openExternal(event.currentTarget.dataset.url);
-    });
-
-    $('#btn-check-update').addEventListener('click', async () => {
-        const btn = $('#btn-check-update');
-        const msg = $('#about-update-msg');
-        btn.disabled = true;
-        btn.textContent = '检查中…';
-        msg.textContent = '';
-        try {
-            const result = await api('/api/update');
-            if (result.error) {
-                msg.textContent = result.message || '查询失败';
-            } else if (result.has_update) {
-                msg.innerHTML = `发现新版本 <b>${escapeHtml(result.latest)}</b>，`;
-                const link = document.createElement('a');
-                link.href = '#';
-                link.className = 'about-link';
-                link.textContent = '去下载';
-                link.addEventListener('click', (event) => {
-                    event.preventDefault();
-                    openExternal(result.url);
-                });
-                msg.appendChild(link);
-            } else {
-                msg.textContent = result.message || '已经是最新版本';
-            }
-        } catch (err) {
-            msg.textContent = err.message;
-        } finally {
-            btn.disabled = false;
-            btn.textContent = '检查更新';
-        }
     });
 
     $('#btn-note-view-close').addEventListener('click', closeNoteView);
@@ -924,18 +912,27 @@ function bindEvents() {
         event.target.value = '';
     });
 
-    $('#btn-pick-image').addEventListener('click', async () => {
-        if (state.info && state.info.can_pick_file) {
-            const files = await pickFilesFromAndroid('image');
-            if (files && files.length) toast(`已添加 ${files.length} 张图片`, 'ok');
-            return;
-        }
-        $('#file-image-input').click();
+    $('#btn-export-notes').addEventListener('click', () => {
+        const link = document.createElement('a');
+        link.href = '/api/notes/export';
+        link.download = '';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast('正在导出笔记 zip，留意浏览器的下载', 'ok');
     });
-    $('#file-image-input').addEventListener('change', (event) => {
-        uploadFiles(Array.from(event.target.files || []));
-        event.target.value = '';
-    });
+
+    // 触摸操作后主动去掉焦点：长按松手后按钮不该残留蓝色焦点框
+    const blurAfterTouch = (event) => {
+        const target = event.target;
+        if (!target || !target.closest) return;
+        const btn = target.closest('button, a, .tab');
+        if (!btn) return;
+        if (event.pointerType && event.pointerType === 'mouse') return;
+        btn.blur();
+    };
+    document.addEventListener('pointerup', blurAfterTouch, true);
+    document.addEventListener('touchend', blurAfterTouch, true);
 
     const zone = $('#dropzone');
     ['dragenter', 'dragover'].forEach((type) => zone.addEventListener(type, (event) => {

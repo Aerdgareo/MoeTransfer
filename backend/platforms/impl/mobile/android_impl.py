@@ -403,6 +403,16 @@ class AndroidService(PlatformService):
         # 这样首次安装就能用 /storage/emulated/0/MoeTransfer 而不是私有目录。
         request_storage_permissions()
         acquire_multicast_lock()
+        # Android 13+ 通知是运行时权限，启动时申请，否则收到文件/笔记时的
+        # 系统通知会被静默丢弃；顺带把通知渠道建好
+        try:
+            from backend.platforms.impl.mobile.android_notifications import (
+                ensure_channel, request_notification_permission,
+            )
+            request_notification_permission()
+            ensure_channel()
+        except Exception:
+            pass
         # Android 11+ 还需要「所有文件访问权限」才写得进 /storage/emulated/0 下的
         # 普通目录（用户自定义储存目录就落在这里）。先让位给上面的权限弹窗，
         # 2 秒后再跳系统设置页；已授权时什么都不会发生。

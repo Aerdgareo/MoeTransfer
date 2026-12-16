@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS files (
     direction   TEXT NOT NULL DEFAULT 'in',
     peer        TEXT NOT NULL DEFAULT '',
     stored_name TEXT NOT NULL,
-    path        TEXT NOT NULL DEFAULT ''
+    path        TEXT NOT NULL DEFAULT '',
+    role        TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -131,6 +132,16 @@ class TransferStore:
                 'UPDATE files SET path = ? || stored_name WHERE path = \'\'',
                 (str(self.files_dir) + os.sep,),
             )
+        if 'role' not in file_columns:
+            self._conn.execute("ALTER TABLE files ADD COLUMN role TEXT NOT NULL DEFAULT ''")
+        # 历史数据里已经被笔记引用的图片，标成 note 角色，不再出现在文件列表里
+        note_rows = self._conn.execute('SELECT images FROM notes').fetchall()
+        for note_row in note_rows:
+            for image_id in _load_images(note_row['images']):
+                self._conn.execute(
+                    "UPDATE files SET role = 'note' WHERE id = ? AND role = ''",
+                    (image_id,),
+                )
 
     def close(self) -> None:
         with self._lock:
@@ -270,10 +281,11 @@ class TransferStore:
 
     def list_files(self, limit: int = 500,
                    direction: Optional[str] = None) -> List[Dict[str, Any]]:
-        sql = 'SELECT * FROM files'
+        # role='note' 的是笔记引用图片，只在笔记里展示，不混进「文件」列表
+        sql = "SELECT * FROM files WHERE role = ''"
         params: List[Any] = []
         if direction in ('in', 'out'):
-            sql += ' WHERE direction = ?'
+            sql += ' AND direction = ?'
             params.append(direction)
         sql += ' ORDER BY created_at DESC LIMIT ?'
         params.append(limit)
@@ -313,6 +325,7 @@ class TransferStore:
         size: int = 0,
         direction: str = 'in',
         peer: str = '',
+        role: str = '',
     ) -> Dict[str, Any]:
         """把上传流写成文件并登记。
 
@@ -348,12 +361,13 @@ class TransferStore:
             'peer': peer,
             'path': str(target),
         }
+        role = 'note' if role == 'note' else ''
         with self._lock:
             self._conn.execute(
                 'INSERT INTO files(id, name, size, sha256, created_at, direction, peer, '
-                'stored_name, path) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'stored_name, path, role) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (file_id, record['name'], record['size'], record['sha256'],
-                 record['created_at'], direction, peer, target.name, str(target)),
+                 record['created_at'], direction, peer, target.name, str(target), role),
             )
             self._conn.commit()
         return record
@@ -375,8 +389,10 @@ class TransferStore:
     def stats(self) -> Dict[str, int]:
         with self._lock:
             notes = self._conn.execute('SELECT COUNT(*) AS c FROM notes').fetchone()['c']
-            files = self._conn.execute('SELECT COUNT(*) AS c FROM files').fetchone()['c']
-            total = self._conn.execute('SELECT COALESCE(SUM(size), 0) AS s FROM files').fetchone()['s']
+            files = self._conn.execute(
+                "SELECT COUNT(*) AS c FROM files WHERE role = ''").fetchone()['c']
+            total = self._conn.execute(
+                "SELECT COALESCE(SUM(size), 0) AS s FROM files WHERE role = ''").fetchone()['s']
         return {'notes': notes, 'files': files, 'bytes': total}
 
 

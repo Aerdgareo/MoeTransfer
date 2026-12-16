@@ -72,7 +72,7 @@ def send_note(target: str, note: Dict[str, Any], code: str = '') -> Dict[str, An
 
 
 def send_file(target: str, path: Path, name: str, code: str = '',
-              peer: str = '', timeout: float = 600.0) -> Dict[str, Any]:
+              peer: str = '', timeout: float = 600.0, role: str = '') -> Dict[str, Any]:
     """把本地文件流式推给对端。
 
     Content-Length 必须给准，对端按定长读取请求体；这里用 stat 的大小。
@@ -84,6 +84,8 @@ def send_file(target: str, path: Path, name: str, code: str = '',
 
     size = path.stat().st_size
     query = f'?name={quote(name)}&peer={quote(peer)}'
+    if role == 'note':
+        query += '&role=note'
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         conn.putrequest('POST', '/api/files' + query)

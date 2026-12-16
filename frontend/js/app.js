@@ -13,6 +13,7 @@ const state = {
     editingNoteId: null,
     editingImages: [],
     saveRootRaw: '',
+    notifLatest: null,
 };
 
 // 目录浏览弹窗的临时状态：choose = 选储存目录，browse = 只查看
@@ -43,13 +44,14 @@ async function api(path, options = {}) {
 }
 
 let toastTimer = null;
-function toast(message, kind = '') {
+function toast(message, kind = '', duration) {
     const el = $('#toast');
     el.textContent = message;
     el.className = 'toast' + (kind ? ' is-' + kind : '');
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, kind === 'error' ? 4200 : 2400);
+    const ms = duration || (kind === 'error' ? 4200 : 2400);
+    toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
 function formatSize(bytes) {
@@ -116,7 +118,7 @@ function renderPeers() {
     $('#peer-count').textContent = String(state.peers.length);
     if (state.peers.length === 0) {
         list.innerHTML = '';
-        $('#peer-hint').textContent = '没找到设备。确认两台机器连的是同一个 WiFi，然后点右上角「重新扫描」。';
+        $('#peer-hint').textContent = '没找到设备。确认两台机器连的是同一个 WiFi，然后点右上角的刷新图标。';
         return;
     }
     $('#peer-hint').textContent = '点一下设备选中它，之后发的笔记和文件都会送到这台机器。';
@@ -133,8 +135,8 @@ function renderPeers() {
 
 async function scanPeers() {
     const btn = $('#btn-rescan');
+    btn.classList.add('is-spinning');
     btn.disabled = true;
-    btn.textContent = '扫描中…';
     try {
         const data = await api('/api/devices');
         const found = data.devices || [];
@@ -147,7 +149,7 @@ async function scanPeers() {
         toast(err.message, 'error');
     } finally {
         btn.disabled = false;
-        btn.textContent = '重新扫描';
+        btn.classList.remove('is-spinning');
     }
 }
 
@@ -302,9 +304,19 @@ function renderEditorImages() {
         </span>`).join('');
 }
 
-/* ---------------- 图片编辑（旋转 / 翻转） ---------------- */
+/* ---------------- 图片编辑（画笔 / 橡皮 / 撤销重做 / 旋转翻转） ---------------- */
 
-const imgEdit = { itemId: null, name: '', img: null, rot: 0, flipH: false, flipV: false };
+const imgEdit = {
+    itemId: null,
+    name: '',
+    img: null,
+    commands: [],      // 操作历史：stroke / rotate / flip / clear
+    redo: [],
+    drawing: null,     // 正在画的那一笔（松开后进 commands）
+    tool: 'brush',
+    color: '#ef4444',
+    size: 8,
+};
 
 function openImageEditor(item) {
     const img = new Image();
@@ -312,45 +324,261 @@ function openImageEditor(item) {
         imgEdit.itemId = item.id;
         imgEdit.name = item.name || 'image';
         imgEdit.img = img;
-        imgEdit.rot = 0;
-        imgEdit.flipH = false;
-        imgEdit.flipV = false;
-        drawImageEdit();
+        imgEdit.commands = [];
+        imgEdit.redo = [];
+        imgEdit.drawing = null;
+        imgEdit.tool = 'brush';
+        imgEdit.color = $('#imgedit-color').value || '#ef4444';
+        imgEdit.size = Number($('#imgedit-size').value) || 8;
         $('#modal-imgedit').hidden = false;
+        renderImageEditor();
     };
     img.onerror = () => toast('图片加载失败', 'error');
     img.src = imageUrl(item.id);
 }
 
-function drawImageEdit() {
+function syncImageEditorTools() {
+    $('#imgedit-tool-brush').classList.toggle('is-active', imgEdit.tool === 'brush');
+    $('#imgedit-tool-eraser').classList.toggle('is-active', imgEdit.tool === 'eraser');
+    $('#imgedit-undo').disabled = imgEdit.commands.length === 0;
+    $('#imgedit-redo').disabled = imgEdit.redo.length === 0;
+}
+
+/* 从头回放历史，算出当前画布尺寸、变换和每一笔的位置。
+   旋转 / 翻转之后，已有笔画会跟着画面一起变换，这样撤销重做永远可重现。 */
+function replayImageEditor() {
+    const img = imgEdit.img;
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    let rot = 0;
+    let flipH = false;
+    let flipV = false;
+    let w = iw;
+    let h = ih;
+    let strokes = [];
+
+    const flipPoints = (axis) => {
+        strokes.forEach((stroke) => {
+            stroke.points = stroke.points.map(([x, y]) => (
+                axis === 'x' ? [w - 1 - x, y] : [x, h - 1 - y]
+            ));
+        });
+    };
+
+    for (const cmd of imgEdit.commands) {
+        if (cmd.type === 'stroke') {
+            strokes.push({ ...cmd, points: cmd.points.map(([x, y]) => [x, y]) });
+        } else if (cmd.type === 'rotate') {
+            if (cmd.dir === 1) {
+                // 顺时针 90°
+                strokes.forEach((stroke) => {
+                    stroke.points = stroke.points.map(([x, y]) => [h - 1 - y, x]);
+                });
+                const tmp = w; w = h; h = tmp;
+                rot = (rot + 90) % 360;
+            } else {
+                // 逆时针 90°
+                strokes.forEach((stroke) => {
+                    stroke.points = stroke.points.map(([x, y]) => [y, w - 1 - x]);
+                });
+                const tmp = w; w = h; h = tmp;
+                rot = (rot + 270) % 360;
+            }
+        } else if (cmd.type === 'flip') {
+            // 翻转按当前屏幕方向生效：画面转过 90/270° 时水平/垂直轴对调
+            const screenAxis = (rot % 180 === 0)
+                ? cmd.axis
+                : (cmd.axis === 'h' ? 'v' : 'h');
+            flipPoints(screenAxis === 'h' ? 'x' : 'y');
+            if (cmd.axis === 'h') flipH = !flipH; else flipV = !flipV;
+        } else if (cmd.type === 'clear') {
+            strokes = [];
+        }
+    }
+    return { rot, flipH, flipV, w, h, strokes };
+}
+
+function applyStrokeStyle(ctx, stroke) {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1, stroke.size);
+    if (stroke.tool === 'eraser') {
+        // 橡皮只擦掉画在标注层上的笔画，底图保持不动
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.strokeStyle = 'rgba(0,0,0,1)';
+        ctx.fillStyle = 'rgba(0,0,0,1)';
+    } else {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.strokeStyle = stroke.color;
+        ctx.fillStyle = stroke.color;
+    }
+}
+
+function drawStrokeDot(ctx, stroke, point) {
+    ctx.save();
+    applyStrokeStyle(ctx, stroke);
+    ctx.beginPath();
+    ctx.arc(point[0], point[1], Math.max(stroke.size / 2, 0.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+function drawStrokeSegment(ctx, stroke, from, to) {
+    ctx.save();
+    applyStrokeStyle(ctx, stroke);
+    ctx.beginPath();
+    ctx.moveTo(from[0], from[1]);
+    ctx.lineTo(to[0], to[1]);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawStrokePath(ctx, stroke) {
+    const pts = stroke.points || [];
+    if (pts.length === 0) return;
+    if (pts.length === 1) {
+        drawStrokeDot(ctx, stroke, pts[0]);
+        return;
+    }
+    ctx.save();
+    applyStrokeStyle(ctx, stroke);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function renderImageEditor() {
     const img = imgEdit.img;
     if (!img) return;
-    const canvas = $('#imgedit-canvas');
-    const quarter = imgEdit.rot % 180 !== 0;
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
-    canvas.width = quarter ? h : w;
-    canvas.height = quarter ? w : h;
-    const ctx = canvas.getContext('2d');
-    ctx.save();
-    ctx.translate(canvas.width / 2, canvas.height / 2);
-    ctx.rotate((imgEdit.rot * Math.PI) / 180);
-    ctx.scale(imgEdit.flipH ? -1 : 1, imgEdit.flipV ? -1 : 1);
-    ctx.drawImage(img, -w / 2, -h / 2);
-    ctx.restore();
+    const { rot, flipH, flipV, w, h, strokes } = replayImageEditor();
+
+    const base = $('#imgedit-base');
+    const ink = $('#imgedit-ink');
+    base.width = w;
+    base.height = h;
+    ink.width = w;
+    ink.height = h;
+
+    const bctx = base.getContext('2d');
+    bctx.save();
+    bctx.fillStyle = '#ffffff';
+    bctx.fillRect(0, 0, w, h);
+    bctx.translate(w / 2, h / 2);
+    bctx.rotate((rot * Math.PI) / 180);
+    bctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+    bctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+    bctx.restore();
+
+    const ictx = ink.getContext('2d');
+    ictx.clearRect(0, 0, w, h);
+    strokes.forEach((stroke) => drawStrokePath(ictx, stroke));
+    syncImageEditorTools();
+}
+
+function pushImageEditCommand(cmd) {
+    imgEdit.commands.push(cmd);
+    imgEdit.redo.length = 0;
+    renderImageEditor();
+}
+
+function undoImageEdit() {
+    if (imgEdit.commands.length === 0) return;
+    imgEdit.redo.push(imgEdit.commands.pop());
+    renderImageEditor();
+}
+
+function redoImageEdit() {
+    if (imgEdit.redo.length === 0) return;
+    imgEdit.commands.push(imgEdit.redo.pop());
+    renderImageEditor();
+}
+
+function clearImageAnnotations() {
+    if (!imgEdit.img) return;
+    if (replayImageEditor().strokes.length === 0) {
+        toast('还没有标注可以清空');
+        return;
+    }
+    pushImageEditCommand({ type: 'clear' });
+}
+
+function inkPointFromEvent(event) {
+    const ink = $('#imgedit-ink');
+    const rect = ink.getBoundingClientRect();
+    if (!rect.width || !rect.height) return [0, 0];
+    const x = (event.clientX - rect.left) * (ink.width / rect.width);
+    const y = (event.clientY - rect.top) * (ink.height / rect.height);
+    return [
+        Math.max(0, Math.min(ink.width, x)),
+        Math.max(0, Math.min(ink.height, y)),
+    ];
+}
+
+function startImageStroke(event) {
+    if (!imgEdit.img) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    const ink = $('#imgedit-ink');
+    try { ink.setPointerCapture(event.pointerId); } catch (err) { /* 老 WebView 可能不支持 */ }
+    const rect = ink.getBoundingClientRect();
+    // 滑块是屏幕像素，换算成图片像素，保证不同尺寸图片上手感一致
+    const scale = rect.width ? ink.width / rect.width : 1;
+    const point = inkPointFromEvent(event);
+    const stroke = {
+        type: 'stroke',
+        tool: imgEdit.tool,
+        color: imgEdit.color,
+        size: Math.max(1, imgEdit.size * scale),
+        points: [point],
+    };
+    imgEdit.drawing = stroke;
+    drawStrokeDot(ink.getContext('2d'), stroke, point);
+}
+
+function moveImageStroke(event) {
+    if (!imgEdit.drawing) return;
+    event.preventDefault();
+    const stroke = imgEdit.drawing;
+    const point = inkPointFromEvent(event);
+    const last = stroke.points[stroke.points.length - 1];
+    const minDist = Math.max(1, stroke.size * 0.2);
+    if (Math.hypot(point[0] - last[0], point[1] - last[1]) < minDist) return;
+    stroke.points.push(point);
+    drawStrokeSegment($('#imgedit-ink').getContext('2d'), stroke, last, point);
+}
+
+function finishImageStroke() {
+    if (!imgEdit.drawing) return;
+    const stroke = imgEdit.drawing;
+    imgEdit.drawing = null;
+    imgEdit.commands.push(stroke);
+    imgEdit.redo.length = 0;
+    syncImageEditorTools();
 }
 
 async function saveImageEdit() {
     if (!imgEdit.img) return;
+    finishImageStroke();
     const btn = $('#imgedit-save');
     btn.disabled = true;
     try {
-        const canvas = $('#imgedit-canvas');
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        const base = $('#imgedit-base');
+        const ink = $('#imgedit-ink');
+        const out = document.createElement('canvas');
+        out.width = base.width;
+        out.height = base.height;
+        const ctx = out.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, out.width, out.height);
+        ctx.drawImage(base, 0, 0);
+        ctx.drawImage(ink, 0, 0);
+        const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/jpeg', 0.92));
         if (!blob) throw new Error('生成图片失败');
-        const base = (imgEdit.name || 'image').replace(/\.[^.]+$/, '') || 'image';
-        const file = new File([blob], `${base}.jpg`, { type: 'image/jpeg' });
-        const record = await uploadOne(file);
+        const baseName = (imgEdit.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+        const file = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+        const record = await uploadOne(file, 'note');
         if (!record) throw new Error('保存失败');
         const oldId = imgEdit.itemId;
         state.editingImages = state.editingImages.map((img) => (
@@ -359,7 +587,6 @@ async function saveImageEdit() {
         $('#modal-imgedit').hidden = true;
         renderEditorImages();
         toast('图片已更新', 'ok');
-        loadFiles().catch(() => {});
     } catch (err) {
         toast(err.message, 'error');
     } finally {
@@ -375,7 +602,7 @@ async function addImages(fileList) {
     }
     for (const file of images) {
         try {
-            const record = await uploadOne(file);
+            const record = await uploadOne(file, 'note');
             if (record) state.editingImages.push({ id: record.id, name: record.name });
         } catch (err) {
             toast(`${file.name}：${err.message}`, 'error');
@@ -484,11 +711,14 @@ async function loadFiles() {
     renderFiles();
 }
 
-function uploadOne(file) {
+function uploadOne(file, role) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        // 本机选的文件一律记成「本机的文件」，和收到的文件分开放
-        xhr.open('POST', '/api/files?name=' + encodeURIComponent(file.name) + '&direction=out');
+        // 本机选的文件一律记成「本机的文件」，和收到的文件分开放；
+        // role=note 表示笔记引用的图片，不会出现在文件列表里
+        let url = '/api/files?name=' + encodeURIComponent(file.name) + '&direction=out';
+        if (role === 'note') url += '&role=note';
+        xhr.open('POST', url);
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.upload.onprogress = (event) => {
             if (!event.lengthComputable) return;
@@ -536,11 +766,13 @@ async function uploadFiles(fileList) {
 
 /* 安卓 WebView 不支持 <input type=file>，统一走后端 SAF 选择器，选完直接入库。
    kind='image' 时只让系统列出图片（笔记「加图片」用），否则是全部文件。 */
-async function pickFilesFromAndroid(kind) {
+async function pickFilesFromAndroid(kind, role) {
     const btn = kind === 'image' ? $('#btn-note-image') : $('#btn-pick');
     if (btn) btn.disabled = true;
     try {
-        const data = await api('/api/pick-file', { method: 'POST', body: { kind: kind || '' } });
+        const body = { kind: kind || '' };
+        if (role === 'note') body.role = 'note';
+        const data = await api('/api/pick-file', { method: 'POST', body });
         if (data.cancelled || !data.files || data.files.length === 0) return null;
         await loadFiles();
         return data.files;
@@ -558,7 +790,7 @@ async function addNoteImages() {
         $('#note-image-input').click();
         return;
     }
-    const files = await pickFilesFromAndroid('image');
+    const files = await pickFilesFromAndroid('image', 'note');
     if (!files || files.length === 0) return;
     files.forEach((file) => state.editingImages.push({ id: file.id, name: file.name }));
     renderEditorImages();
@@ -573,16 +805,8 @@ async function onFileAction(id, act) {
     const file = state.files.find((f) => f.id === id);
     if (act === 'open') {
         try {
-            const data = await api('/api/open-file', { method: 'POST', body: { file_id: id } });
-            if (data.opened !== false) return;
-            const openers = data.openers || [];
-            if (openers.length === 0) {
-                toast('这台设备上没有能打开这种文件的应用', 'error');
-                return;
-            }
-            const pkg = await pickOpener(openers, '打开文件：' + ((file && file.name) || ''));
-            if (!pkg) return;
-            await api('/api/open-file', { method: 'POST', body: { file_id: id, package: pkg } });
+            // 安卓端由后端直接抛系统原生的「打开方式」，桌面端用系统默认程序
+            await api('/api/open-file', { method: 'POST', body: { file_id: id } });
         } catch (err) {
             toast(err.message, 'error');
         }
@@ -590,17 +814,9 @@ async function onFileAction(id, act) {
         try {
             const data = await api('/api/reveal', { method: 'POST', body: { file_id: id } });
             if (data.opened !== false) return;
-            const openers = data.openers || [];
-            if (openers.length === 0) {
-                toast('这台设备上没有可用的文件管理器', 'error');
-                return;
-            }
-            const pkg = await pickOpener(openers, '打开所在目录：' + (data.path || ''));
-            if (!pkg) return;
-            await api('/api/reveal', {
-                method: 'POST',
-                body: { file_id: id, package: pkg },
-            });
+            // 系统里没有能定位目录的应用时，退回应用内目录浏览
+            if (data.message) toast(data.message, 'error');
+            openDirBrowser(data.path || '');
         } catch (err) {
             toast(err.message, 'error');
         }
@@ -706,12 +922,12 @@ function closeDirModal() {
     }
 }
 
-function openDirBrowser() {
+function openDirBrowser(startPath) {
     dirState.mode = 'browse';
     $('#dir-title').textContent = '储存目录';
     $('#btn-dir-choose').hidden = true;
     $('#dir-mode-hint').textContent = '点文件可下载查看';
-    const current = ((state.info && state.info.save_root) || {}).path || '';
+    const current = startPath || ((state.info && state.info.save_root) || {}).path || '';
     browseTo(current);
     $('#modal-dir').hidden = false;
 }
@@ -784,29 +1000,9 @@ async function chooseCurrentDir() {
     }
 }
 
-/* 选择打开方式（安卓）：后端返回可用的外部应用，用户点哪个就用哪个打开 */
-let openWithResolver = null;
-
-function pickOpener(openers, targetLabel) {
-    $('#openwith-target').textContent = targetLabel || '';
-    $('#openwith-list').innerHTML = openers.map((item) => `
-        <button type="button" class="btn openwith-item" data-pkg="${escapeHtml(item.package)}">
-            ${escapeHtml(item.label || item.package)}
-        </button>`).join('');
-    $('#modal-openwith').hidden = false;
-    return new Promise((resolve) => { openWithResolver = resolve; });
-}
-
-function closeOpenWith(pkg) {
-    $('#modal-openwith').hidden = true;
-    const resolve = openWithResolver;
-    openWithResolver = null;
-    if (resolve) resolve(pkg);
-}
-
 async function openStorageDir() {
-    // 桌面：系统文件管理器直接开。安卓：先拿到外部应用列表，弹窗选一个打开；
-    // 没有可用应用时退回应用内浏览页
+    // 桌面：系统文件管理器直接开。安卓：交给系统原生的「打开方式」；
+    // 系统里没有能打开目录的应用时退回应用内浏览页
     const fallback = () => {
         if (!$('#modal-settings').hidden) {
             dirState.fromSettings = true;
@@ -817,19 +1013,7 @@ async function openStorageDir() {
     try {
         const data = await api('/api/reveal', { method: 'POST', body: {} });
         if (data.opened !== false) return;
-        const openers = data.openers || [];
-        if (openers.length > 0) {
-            const pkg = await pickOpener(openers, '打开储存目录：' + (data.path || ''));
-            if (!pkg) return;
-            const result = await api('/api/reveal', {
-                method: 'POST',
-                body: { package: pkg },
-            });
-            if (result.opened !== false) return;
-            toast('用这个应用没能打开，已切换到应用内浏览', 'error');
-            fallback();
-            return;
-        }
+        if (data.message) toast(data.message, 'error');
     } catch (err) {
         toast(err.message, 'error');
         return;
@@ -898,6 +1082,29 @@ async function saveSettings() {
     }
 }
 
+/* ---------------- 接收通知轮询 ---------------- */
+
+async function pollNotifications() {
+    try {
+        const query = state.notifLatest == null ? '' : '?since=' + state.notifLatest;
+        const data = await api('/api/notifications' + query);
+        if (typeof data.latest === 'number') state.notifLatest = data.latest;
+        const events = data.events || [];
+        if (events.length > 0) {
+            const last = events[events.length - 1];
+            const text = events.length === 1
+                ? `${last.title}：${last.body}`
+                : `收到 ${events.length} 项新内容，最新：${last.title}：${last.body}`;
+            toast(text, 'ok', 3600);
+            if (events.some((event) => event.kind === 'file')) await loadFiles().catch(() => {});
+            if (events.some((event) => event.kind === 'note')) await loadNotes().catch(() => {});
+        }
+    } catch (err) {
+        // 服务还没就绪时忽略，下一轮再试
+    }
+    setTimeout(pollNotifications, 2000);
+}
+
 /* ---------------- 启动与事件绑定 ---------------- */
 
 async function boot() {
@@ -919,6 +1126,7 @@ async function boot() {
         toast(err.message, 'error');
     }
     scanPeers();
+    pollNotifications();
 }
 
 function bindEvents() {
@@ -1009,6 +1217,24 @@ function bindEvents() {
 
     $('#btn-choose-root').addEventListener('click', openDirPicker);
     $('#btn-open-dir').addEventListener('click', openStorageDir);
+    $('#btn-open-dir-receive').addEventListener('click', openStorageDir);
+
+    async function refreshFilesWithButton(btn) {
+        if (!btn || btn.classList.contains('is-spinning')) return;
+        btn.classList.add('is-spinning');
+        btn.disabled = true;
+        try {
+            await loadFiles();
+            toast('已刷新', 'ok');
+        } catch (err) {
+            toast(err.message, 'error');
+        } finally {
+            btn.classList.remove('is-spinning');
+            btn.disabled = false;
+        }
+    }
+    $('#btn-refresh-in').addEventListener('click', (event) => refreshFilesWithButton(event.currentTarget));
+    $('#btn-refresh-out').addEventListener('click', (event) => refreshFilesWithButton(event.currentTarget));
 
     $('#dir-list').addEventListener('click', (event) => {
         const item = event.target.closest('li.dir-item[data-path]');
@@ -1071,20 +1297,28 @@ function bindEvents() {
         }
     });
 
-    // 两组列表共用一套事件委托
-    $('#panel-files').addEventListener('click', (event) => {
-        const btn = event.target.closest('button[data-act]');
-        if (!btn) return;
-        const item = btn.closest('li[data-id]');
-        if (item) onFileAction(item.dataset.id, btn.dataset.act);
+    // 「文件」和「接收」两个页面共用一套事件委托
+    [$('#panel-files'), $('#panel-receive')].forEach((panel) => {
+        panel.addEventListener('click', (event) => {
+            const btn = event.target.closest('button[data-act]');
+            if (!btn) return;
+            const item = btn.closest('li[data-id]');
+            if (item) onFileAction(item.dataset.id, btn.dataset.act);
+        });
     });
 
+    const panels = {
+        notes: $('#panel-notes'),
+        files: $('#panel-files'),
+        receive: $('#panel-receive'),
+    };
     document.querySelectorAll('.tab').forEach((tab) => {
         tab.addEventListener('click', () => {
             document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', t === tab));
             const name = tab.dataset.tab;
-            $('#panel-notes').hidden = name !== 'notes';
-            $('#panel-files').hidden = name !== 'files';
+            Object.keys(panels).forEach((key) => { panels[key].hidden = key !== name; });
+            if (name === 'receive' || name === 'files') loadFiles().catch(() => {});
+            if (name === 'notes') loadNotes().catch(() => {});
         });
     });
 
@@ -1107,23 +1341,41 @@ function bindEvents() {
         renderEditorImages();
     });
 
-    $('#imgedit-rot-l').addEventListener('click', () => {
-        imgEdit.rot = (imgEdit.rot + 270) % 360;
-        drawImageEdit();
+    $('#imgedit-tool-brush').addEventListener('click', () => {
+        imgEdit.tool = 'brush';
+        syncImageEditorTools();
     });
-    $('#imgedit-rot-r').addEventListener('click', () => {
-        imgEdit.rot = (imgEdit.rot + 90) % 360;
-        drawImageEdit();
+    $('#imgedit-tool-eraser').addEventListener('click', () => {
+        imgEdit.tool = 'eraser';
+        syncImageEditorTools();
     });
-    $('#imgedit-flip-h').addEventListener('click', () => {
-        imgEdit.flipH = !imgEdit.flipH;
-        drawImageEdit();
+    $('#imgedit-color').addEventListener('input', (event) => {
+        imgEdit.color = event.target.value;
+        // 选颜色一般是想继续画，自动切回画笔
+        if (imgEdit.tool === 'eraser') {
+            imgEdit.tool = 'brush';
+            syncImageEditorTools();
+        }
     });
-    $('#imgedit-flip-v').addEventListener('click', () => {
-        imgEdit.flipV = !imgEdit.flipV;
-        drawImageEdit();
+    $('#imgedit-size').addEventListener('input', (event) => {
+        imgEdit.size = Number(event.target.value) || 8;
     });
-    $('#imgedit-cancel').addEventListener('click', () => { $('#modal-imgedit').hidden = true; });
+    $('#imgedit-undo').addEventListener('click', undoImageEdit);
+    $('#imgedit-redo').addEventListener('click', redoImageEdit);
+    $('#imgedit-clear').addEventListener('click', clearImageAnnotations);
+    $('#imgedit-rot-l').addEventListener('click', () => pushImageEditCommand({ type: 'rotate', dir: -1 }));
+    $('#imgedit-rot-r').addEventListener('click', () => pushImageEditCommand({ type: 'rotate', dir: 1 }));
+    $('#imgedit-flip-h').addEventListener('click', () => pushImageEditCommand({ type: 'flip', axis: 'h' }));
+    $('#imgedit-flip-v').addEventListener('click', () => pushImageEditCommand({ type: 'flip', axis: 'v' }));
+    const inkCanvas = $('#imgedit-ink');
+    inkCanvas.addEventListener('pointerdown', startImageStroke);
+    inkCanvas.addEventListener('pointermove', moveImageStroke);
+    inkCanvas.addEventListener('pointerup', finishImageStroke);
+    inkCanvas.addEventListener('pointercancel', finishImageStroke);
+    $('#imgedit-cancel').addEventListener('click', () => {
+        imgEdit.drawing = null;
+        $('#modal-imgedit').hidden = true;
+    });
     $('#imgedit-save').addEventListener('click', saveImageEdit);
 
     // 截图后直接粘贴进笔记：这是最常用的路径
@@ -1209,12 +1461,6 @@ function bindEvents() {
         const overlay = event.target.closest && event.target.closest('.viewer');
         if (overlay) overlay.remove();
     });
-
-    $('#openwith-list').addEventListener('click', (event) => {
-        const btn = event.target.closest('button[data-pkg]');
-        if (btn) closeOpenWith(btn.dataset.pkg);
-    });
-    $('#btn-openwith-cancel').addEventListener('click', () => closeOpenWith(null));
 
     $('#btn-code-cancel').addEventListener('click', () => closeCodeModal(null));
     $('#btn-code-save').addEventListener('click', () => closeCodeModal($('#code-input').value.trim()));

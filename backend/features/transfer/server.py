@@ -26,6 +26,7 @@ from backend.config import (APP_NAME, APP_VERSION, AUTHOR_NAME, AUTHOR_URL,
                             DEFAULT_HTTP_PORT, PROJECT_URL)
 from backend.features.transfer import sender, storage
 from backend.features.transfer.discovery import Discovery, local_ip, platform_label
+from backend.features.transfer.notifications import NotificationCenter
 from backend.features.transfer.store import TransferStore
 
 API_PREFIX = '/api/'
@@ -177,6 +178,7 @@ class _Handler(BaseHTTPRequestHandler):
     # 由 TransferServer 在构造时注入
     store: TransferStore
     discovery: Discovery
+    notifications: NotificationCenter
     static_dir: Optional[Path]
     version: str
     trust_local: bool = True
@@ -278,6 +280,21 @@ class _Handler(BaseHTTPRequestHandler):
         if path == '/api/devices':
             self._json({'ok': True, 'devices': self.discovery.probe()})
             return
+        if path == '/api/notifications':
+            # 页面内提示条轮询用，只允许本机
+            if self.client_address[0] not in ('127.0.0.1', '::1'):
+                self._error(403, '只允许本机调用')
+                return
+            raw_since = (query.get('since') or [None])[0]
+            after: Optional[int] = None
+            if raw_since is not None:
+                try:
+                    after = int(raw_since)
+                except (TypeError, ValueError):
+                    after = None
+            events, latest = self.notifications.since(after)
+            self._json({'ok': True, 'events': events, 'latest': latest})
+            return
         if path == '/api/update':
             self._check_update()
             return
@@ -328,7 +345,18 @@ class _Handler(BaseHTTPRequestHandler):
             if not (data.get('title') or data.get('content')):
                 self._error(400, '笔记内容为空')
                 return
-            self._json({'ok': True, 'note': self.store.upsert_note(data)})
+            note = self.store.upsert_note(data)
+            # 带 peer 的是别的设备推过来的；本机保存不带 peer
+            if data.get('peer'):
+                title = (note.get('title') or '').strip()
+                body = title or next(
+                    (line.strip() for line in (note.get('content') or '').splitlines()
+                     if line.strip()), '')[:60] or '新笔记'
+                self.notifications.publish(
+                    'note', '收到笔记', body,
+                    note_id=note.get('id', ''), peer=str(data.get('peer') or ''),
+                )
+            self._json({'ok': True, 'note': note})
             return
 
         if path == '/api/files':
@@ -346,13 +374,22 @@ class _Handler(BaseHTTPRequestHandler):
                 direction = (query.get('direction') or ['in'])[0]
                 if direction not in ('in', 'out'):
                     direction = 'in'
+                # role=note：笔记引用的图片，收下来后只挂在笔记上，不进文件列表
+                role = (query.get('role') or [''])[0]
                 record = self.store.save_stream(
                     _LimitedReader(self.rfile, length), filename, size=length,
-                    direction=direction, peer=peer,
+                    direction=direction, peer=peer, role=role,
                 )
             except Exception as exc:  # 磁盘满、权限不足等
                 self._error(500, _friendly_save_error(exc))
                 return
+            # 只提示真正「收到」的文件；笔记图片（role=note）随笔记提醒，不单独弹
+            if direction == 'in' and role != 'note':
+                suffix = f'（来自 {peer}）' if peer else ''
+                self.notifications.publish(
+                    'file', '收到文件', f'{record["name"]}{suffix}',
+                    file_id=record.get('id', ''), peer=peer,
+                )
             self._json({'ok': True, 'file': record})
             return
 
@@ -517,6 +554,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         data = self._read_json()
         kind = str(data.get('kind') or '').strip().lower()
+        role = 'note' if str(data.get('role') or '') == 'note' else ''
         mime = 'image/*' if kind == 'image' else '*/*'
         try:
             from backend.platforms.impl.mobile.android_file_picker import (
@@ -537,7 +575,7 @@ class _Handler(BaseHTTPRequestHandler):
                 with open(item['path'], 'rb') as handle:
                     record = self.store.save_stream(
                         handle, item['name'], size=item.get('size', 0),
-                        direction='out', peer='',
+                        direction='out', peer='', role=role,
                     )
                 records.append(record)
             except Exception as exc:
@@ -593,19 +631,12 @@ class _Handler(BaseHTTPRequestHandler):
                 return
 
         if platform_label() == 'Android':
-            # 先返回可用的打开方式列表，界面弹窗让用户选；带 package 才是真正启动。
-            # 直接把系统 chooser 丢出去的话，华为等 ROM 会把自带文件管理/ZArchiver
-            # 等折叠到第二页，用户以为「应用不全」。
-            package = str(data.get('package') or '').strip()
+            # 交给 Android 自带的「打开方式」：隐式 ACTION_VIEW 由系统解析应用并弹出
+            # 原生选择器，不再由应用自己枚举包名（Android 11+ 包可见性会让列表变空）
             from backend.platforms.impl.mobile import android_openers
-            if package:
-                opened = android_openers.launch_opener(package, target)
-                self._json({'ok': True, 'path': target, 'opened': opened,
-                            'openers': []})
-                return
-            openers = android_openers.list_openers(target)
-            self._json({'ok': True, 'path': target, 'opened': False,
-                        'openers': openers})
+            ok, message = android_openers.open_with_system(target)
+            self._json({'ok': True, 'path': target, 'opened': ok,
+                        'message': message})
             return
 
         try:
@@ -911,20 +942,13 @@ class _Handler(BaseHTTPRequestHandler):
 
         mime = mimetypes.guess_type(record['name'])[0] or 'application/octet-stream'
         if platform_label() == 'Android':
-            package = str(data.get('package') or '').strip()
+            # 系统自带的打开方式（隐式 ACTION_VIEW），Android 13 也能正常弹出应用列表
             from backend.platforms.impl.mobile import android_openers
-            if package:
-                if not android_openers.launch_opener(package, str(path), mime):
-                    self._error(400, '打开失败：这个应用不接受该文件')
-                    return
-                self._json({'ok': True, 'path': str(path), 'opened': True})
+            ok, message = android_openers.open_with_system(str(path), mime)
+            if not ok:
+                self._error(400, message or '打开失败')
                 return
-            openers = android_openers.list_openers(str(path), mime)
-            if not openers:
-                self._error(400, '手机上没有能打开这种文件的应用')
-                return
-            self._json({'ok': True, 'path': str(path), 'opened': False,
-                        'openers': openers})
+            self._json({'ok': True, 'path': str(path)})
             return
 
         try:
@@ -983,7 +1007,8 @@ class _Handler(BaseHTTPRequestHandler):
                     record = self.store.get_file(file_id)
                     if not path or not record:
                         continue
-                    result = sender.send_file(target, path, record['name'], code=code, peer=me)
+                    result = sender.send_file(target, path, record['name'], code=code,
+                                              peer=me, role='note')
                     new_id = (result.get('file') or {}).get('id')
                     if new_id:
                         remote_images.append(new_id)
@@ -1155,6 +1180,7 @@ class TransferServer:
         self.port = port
         self.version = version
         self.discovery = Discovery(port, store.device_name(), store.device_id())
+        self.notifications = NotificationCenter()
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -1167,6 +1193,7 @@ class TransferServer:
         handler = type('BoundHandler', (_Handler,), {
             'store': self.store,
             'discovery': self.discovery,
+            'notifications': self.notifications,
             'static_dir': self.static_dir,
             'version': self.version,
             'trust_local': self.trust_local,

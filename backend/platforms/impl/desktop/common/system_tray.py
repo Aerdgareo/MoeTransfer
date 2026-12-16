@@ -59,6 +59,7 @@ class SystemTrayManager(LogManager):
                             MenuItem('彻底退出', self.on_exit))
                 icon = Icon('MoeTransfer', image, menu=menu, title='MoeTransfer')
                 icon.run_detached()
+                backend.globals.tray_icon = icon
             except Exception as tray_error:
                 self.get_logger.warning(f"系统托盘不可用，将以无托盘模式运行: {tray_error}")
                 icon = None
@@ -75,6 +76,7 @@ class SystemTrayManager(LogManager):
             if icon is not None:
                 icon.visible = False
                 icon.stop()
+                backend.globals.tray_icon = None
 
             self.service.icon_exit()
 

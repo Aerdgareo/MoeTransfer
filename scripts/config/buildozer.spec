@@ -29,7 +29,7 @@ source.exclude_dirs = bin,build,dist,docs,logo,tests,data,assets,pywebview.egg-i
 source.exclude_patterns = venv*/*/*,backend/platforms/impl/desktop/*
 
 # (str) Application versioning (method 1)
-version = 1.1.2
+version = 1.1.3
 
 # (str) Application versioning (method 2)
 # version.regex = __version__ = ['"](.*)['"]

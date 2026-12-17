@@ -6,7 +6,7 @@ from backend import APP_ROOT
 
 # 应用配置
 APP_NAME = "MoeTransfer"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 
 # 本机 HTTP 服务端口。不要用 8787：Windows 上它可能落在系统保留端口段
 # （如 Hyper-V/WSL 保留的 8714-8813），bind() 会抛 WinError 10013，且往后试的

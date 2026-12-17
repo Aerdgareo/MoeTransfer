@@ -23,6 +23,7 @@ class NotificationCenter:
         self._lock = threading.Lock()
         self._events: Deque[Dict[str, Any]] = deque(maxlen=max_events)
         self._next_id = 1
+        self.last_system_result: Dict[str, Any] = {'ok': None, 'error': ''}
 
     def publish(self, kind: str, title: str, body: str, **extra: Any) -> Dict[str, Any]:
         with self._lock:
@@ -51,19 +52,24 @@ class NotificationCenter:
             events = [event for event in self._events if event['id'] > after]
             return events, latest
 
-    @staticmethod
-    def _system_notify(title: str, body: str) -> None:
+    def _system_notify(self, title: str, body: str) -> None:
         try:
             from backend.features.transfer.discovery import platform_label
             if platform_label() == 'Android':
                 from backend.platforms.impl.mobile import android_notifications
-                android_notifications.notify(title, body)
+                ok = android_notifications.notify(title, body)
+                self.last_system_result = {
+                    'ok': bool(ok), 'error': android_notifications.last_error() or '',
+                }
                 return
             # 桌面端：窗口可能最小化在托盘里，用托盘气泡提示（有托盘时）
             from backend import globals as app_globals
             icon = getattr(app_globals, 'tray_icon', None)
             if icon is not None:
                 icon.notify(body, title)
-        except Exception:
+                self.last_system_result = {'ok': True, 'error': ''}
+            else:
+                self.last_system_result = {'ok': False, 'error': 'no tray icon'}
+        except Exception as exc:
             # 通知失败绝不影响接收文件本身
-            pass
+            self.last_system_result = {'ok': False, 'error': f'{exc.__class__.__name__}: {exc}'}

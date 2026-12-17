@@ -184,10 +184,14 @@ body {
     outline-offset: 1px;
 }
 
-.btn:hover { border-color: var(--accent); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-.btn-primary:hover { filter: brightness(1.06); }
+
+/* 触摸屏没有真实 hover，点过之后 hover 样式会「粘住」变成蓝色边，只在鼠标设备上启用 */
+@media (hover: hover) and (pointer: fine) {
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary:hover { filter: brightness(1.06); }
+}
 .btn-ghost { background: transparent; }
 .btn-danger { color: var(--danger); }
 .btn-sm { padding: 4px 9px; font-size: 12px; }

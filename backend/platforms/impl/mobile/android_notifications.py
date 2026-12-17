@@ -14,6 +14,11 @@ _CHANNEL_NAME = '接收通知'
 _REQUEST_CODE = 0x5A22
 
 _notify_ids = itertools.count(1000)
+_last_error = None
+
+
+def last_error():
+    return _last_error
 
 
 def _android_env():
@@ -37,7 +42,7 @@ def ensure_channel() -> None:
             return
         NotificationManager = autoclass('android.app.NotificationManager')
         NotificationChannel = autoclass('android.app.NotificationChannel')
-        manager = activity.getSystemService(autoclass('android.content.Context').NOTIFICATION_SERVICE)
+        manager = activity.getSystemService('notification')
         if manager is None:
             return
         importance = NotificationManager.IMPORTANCE_HIGH
@@ -115,29 +120,37 @@ def request_notification_permission() -> bool:
 
 def notify(title: str, body: str) -> bool:
     """弹一条系统通知；任何失败都返回 False，不影响收文件主流程。"""
+    global _last_error
+    step = 'init'
     try:
         activity, autoclass = _android_env()
         if activity is None:
+            _last_error = 'activity is None'
             return False
         if not _has_permission():
             # 没授权时至少尝试申请一次，用户同意后后续通知就能出来
             request_notification_permission()
+            _last_error = 'no POST_NOTIFICATIONS permission'
             return False
 
+        step = 'ensure_channel'
         ensure_channel()
         sdk = _sdk_int(autoclass)
+        step = 'get_service'
         NotificationManager = autoclass('android.app.NotificationManager')
-        manager = activity.getSystemService(autoclass('android.content.Context').NOTIFICATION_SERVICE)
+        manager = activity.getSystemService('notification')
         if manager is None:
+            _last_error = 'notification manager is None'
             return False
 
+        step = 'new_builder'
+        Builder = autoclass('android.app.Notification$Builder')
         if sdk >= 26:
-            Builder = autoclass('android.app.Notification$Builder')
             builder = Builder(activity, _CHANNEL_ID)
         else:
-            Builder = autoclass('android.app.Notification$Builder')
             builder = Builder(activity)
 
+        step = 'small_icon'
         # 小图标：优先用本应用的启动图标资源，拿不到再退到系统信息图标
         icon_id = 0
         try:
@@ -158,15 +171,16 @@ def notify(title: str, body: str) -> bool:
         if icon_id:
             builder.setSmallIcon(icon_id)
 
+        step = 'set_text'
         builder.setContentTitle(str(title or 'MoeTransfer'))
         builder.setContentText(str(body or ''))
-        builder.setTicker(str(title or 'MoeTransfer'))
         builder.setAutoCancel(True)
         try:
             builder.setWhen(int(__import__('time').time() * 1000))
         except Exception:
             pass
 
+        step = 'pending_intent'
         # 点通知回到应用
         try:
             Intent = autoclass('android.content.Intent')
@@ -187,8 +201,12 @@ def notify(title: str, body: str) -> bool:
             except Exception:
                 pass
 
+        step = 'build'
         notification = builder.build()
+        step = 'notify'
         manager.notify(next(_notify_ids), notification)
+        _last_error = None
         return True
-    except Exception:
+    except Exception as exc:
+        _last_error = f'{step}: {exc.__class__.__name__}: {exc}'
         return False

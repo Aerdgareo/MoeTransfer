@@ -652,7 +652,9 @@ async function onNoteAction(id, act) {
         $('#note-editing').textContent = '正在编辑已有笔记';
         $('#btn-note-cancel').hidden = false;
         $('#btn-note-save').textContent = '保存修改';
-        $('#note-content').focus();
+        // 手机上编辑已有笔记不自动聚焦正文：否则键盘立刻弹出挡住下面的图片缩略图
+        if (!isAndroid()) $('#note-content').focus();
+        else $('#note-content').blur();
     } else if (act === 'delete') {
         try {
             await api('/api/notes/' + encodeURIComponent(id), { method: 'DELETE' });

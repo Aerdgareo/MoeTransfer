@@ -293,7 +293,8 @@ class _Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     after = None
             events, latest = self.notifications.since(after)
-            self._json({'ok': True, 'events': events, 'latest': latest})
+            self._json({'ok': True, 'events': events, 'latest': latest,
+                        'system': self.notifications.last_system_result})
             return
         if path == '/api/update':
             self._check_update()
@@ -615,7 +616,14 @@ class _Handler(BaseHTTPRequestHandler):
                 folder = path.resolve().parent
                 folder.relative_to(root)
             except (OSError, ValueError):
-                self._error(400, '这个文件不在储存目录里')
+                # 历史文件落在应用私有目录，外部文件管理器进不去，交给应用内浏览
+                try:
+                    folder.relative_to(self.store.root.resolve())
+                except (OSError, ValueError):
+                    self._error(400, '这个文件不在应用管理的目录里')
+                    return
+                self._json({'ok': True, 'path': str(folder), 'opened': False,
+                            'message': '这个文件在应用私有目录里，已切换到应用内浏览'})
                 return
             target = str(folder)
             requested = ''
@@ -934,10 +942,18 @@ class _Handler(BaseHTTPRequestHandler):
         if not path or not record or not path.is_file():
             self._error(404, '本地找不到这个文件')
             return
-        try:
-            path.resolve().relative_to(self.store.save_root().resolve())
-        except (OSError, ValueError):
-            self._error(403, '只能打开储存目录里的文件')
+        # 只允许打开本应用管理的数据：当前储存目录，或历史版本落在应用私有目录里的文件
+        resolved = path.resolve()
+        allowed = False
+        for base in (self.store.save_root(), self.store.root):
+            try:
+                resolved.relative_to(base.resolve())
+                allowed = True
+                break
+            except (OSError, ValueError):
+                continue
+        if not allowed:
+            self._error(403, '只能打开应用管理的文件')
             return
 
         mime = mimetypes.guess_type(record['name'])[0] or 'application/octet-stream'

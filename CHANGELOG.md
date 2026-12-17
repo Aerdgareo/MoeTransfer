@@ -6,9 +6,10 @@
 > 给大家带来不便非常抱歉。本版已针对这些问题在真机上逐项修复并验证。
 
 - **修复 Android 13/14「打开文件」报 SecurityException**：系统不再允许普通应用直接转授
-  ExternalStorageProvider 的文档 URI（会报 UID 无权限）。改用 `androidx.core.content.FileProvider`
-  生成属于本应用的 content URI 再交给系统打开方式，Android 9 ~ 14 均可正常弹出应用选择器；
-  历史上落在应用私有目录里的旧文件也能通过 FileProvider 打开。
+  ExternalStorageProvider 的文档 URI（会报 UID 无权限）。Android 10+ 改为先把文件副本写入
+  MediaStore（图片进 `Pictures/MoeTransfer/`、音视频进对应目录、其他文件进 `Download/MoeTransfer/`），
+  用该媒体项自己的 content URI 交给系统打开方式；Android 9 及以下仍走原文档 URI。
+  历史落在应用私有目录里的旧文件也能正常打开。
 - **修复 Android 13/14「打开储存目录 / 所在目录」失败**：目录改用系统文件管理器自带的文档
   URI 权限，不再附加会触发无权限的授权标志；系统原生的「打开方式」可以正常选择系统文件管理。
 - **修复安卓系统通知不显示**：通知服务改为用服务名字符串获取，去掉在 Android 13/14 上因

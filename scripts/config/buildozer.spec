@@ -187,7 +187,6 @@ android.apptheme = @android:style/Theme.Material.NoActionBar
 # pywebview 的 Android 桥。这是编译产物，不进版本库；
 # 构建前先跑 scripts/build_android_bridge.sh 生成（源码在 android-bridge/）
 android.add_jars = lib/pywebview-android.jar
-android.add_resources = scripts/config/file_paths.xml:xml/file_paths.xml
 
 # (list) List of Java files to add to the android project (can be java or a
 # directory containing the files)
@@ -372,7 +371,7 @@ pypi_mirror = https://pypi.tuna.tsinghua.edu.cn/simple
 #p4a.setup_py = false
 
 # (str) extra command line arguments to pass when invoking pythonforandroid.toolchain
-p4a.extra_args = --allow-minsdk-ndkapi-mismatch --extra-manifest-application-xml '<provider android:name="androidx.core.content.FileProvider" android:authorities="com.aerdgareo.moetransfer.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" /></provider>'
+p4a.extra_args = --allow-minsdk-ndkapi-mismatch
 
 #
 # iOS specific

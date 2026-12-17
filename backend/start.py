@@ -178,6 +178,13 @@ def start_app(start_keyboard: Optional[Callable[[], None]] = None) -> None:
 
             request_storage_permissions(_on_storage_permission)
 
+            # 其他应用「分享」给 MoeTransfer 的文件/文本（相册、文件管理器等）
+            try:
+                from backend.platforms.impl.mobile import android_share
+                android_share.start(store, server.notifications, backend_logger)
+            except Exception as exc:
+                backend_logger.warning(f'初始化分享接收失败: {exc}')
+
         try:
             # 把收件目录和分类子目录一次建好，用户打开时能直接看到结构
             save_root = storage.ensure_layout(store.save_root())

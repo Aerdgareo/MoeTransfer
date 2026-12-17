@@ -29,7 +29,7 @@ source.exclude_dirs = bin,build,dist,docs,logo,tests,data,assets,pywebview.egg-i
 source.exclude_patterns = venv*/*/*,backend/platforms/impl/desktop/*
 
 # (str) Application versioning (method 1)
-version = 1.1.3
+version = 1.1.4
 
 # (str) Application versioning (method 2)
 # version.regex = __version__ = ['"](.*)['"]
@@ -163,6 +163,15 @@ android.accept_sdk_license = True
 # net::ERR_CLEARTEXT_NOT_PERMITTED，故这里显式放行明文流量（仅回环地址会用到）。
 # 注意：Buildozer 1.5.0 等较旧版本中会存在转义问题导致xml文件中的配置报错，因而请使用高版本Buildozer构建
 android.extra_manifest_application_arguments = extra_manifest_application_arguments.xml
+
+# (str) XML 文件：为 PythonActivity 追加 intent-filter，让 MoeTransfer 出现在
+# 系统相册 / 文件管理器 / 浏览器的「分享」面板里（ACTION_SEND / SEND_MULTIPLE）。
+# 配合下面的 launch_mode=singleTask，已有实例也能收到 onNewIntent 分享。
+android.manifest.intent_filters = scripts/config/intent_filters.xml
+
+# (str) singleTask：应用已打开时再次分享，不新建 Activity，而是回调 onNewIntent，
+# 这样后台的 HTTP 服务、页面状态都保留，配合 android_share.py 导入分享内容。
+android.manifest.launch_mode = singleTask
 
 # (str) Full name including package path ofa the Java class that implements Python Service
 # use that parameter to set custom Java class which extends PythonService

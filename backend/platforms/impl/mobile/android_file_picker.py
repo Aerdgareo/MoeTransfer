@@ -187,8 +187,12 @@ def _copy_uri(activity: Any, uri: Any, autoclass: Any) -> Dict[str, Any]:
     return {'path': str(target), 'name': name, 'size': written or reported_size}
 
 
-def pick_files(timeout: float = 180.0, mime: str = '*/*') -> List[Dict[str, Any]]:
+def pick_files(timeout: Optional[float] = None, mime: str = '*/*') -> List[Dict[str, Any]]:
     """拉起系统文件选择器，返回 [{'path', 'name', 'size'}, ...]。
+
+    timeout 默认 None 表示一直等到用户选完或取消：之前写死 180 秒，用户
+    在相册/文件管理器里翻找久了再回来选，就会收到「等待文件选择结果超时」，
+    而系统选择器其实还开着。现在不设上限，取消或返回时会照常结束。
 
     本函数由 HTTP 服务线程调用。pyjnius/android.activity 的所有 JNI 操作都必须
     在主线程执行：android.activity 模块在 import 时就会 autoclass
@@ -248,8 +252,10 @@ def pick_files(timeout: float = 180.0, mime: str = '*/*') -> List[Dict[str, Any]
             done.set()
 
     _run_on_ui_thread(_prepare_and_launch)
-    if not done.wait(timeout):
+    # timeout 为 None 时 Event.wait 会一直阻塞，直到 _on_activity_result 置位
+    if timeout is not None and not done.wait(timeout):
         raise PickerError('等待文件选择结果超时')
+    done.wait()
 
     # 解绑也在 UI 线程完成，避免同样的 JNI 线程问题。
     android_activity = state.get('android_activity')

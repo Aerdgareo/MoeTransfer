@@ -1084,6 +1084,19 @@ async function saveSettings() {
     }
 }
 
+function activateTab(name) {
+    const panels = {
+        notes: $('#panel-notes'),
+        files: $('#panel-files'),
+        receive: $('#panel-receive'),
+    };
+    if (!(name in panels)) return;
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', t.dataset.tab === name));
+    Object.keys(panels).forEach((key) => { panels[key].hidden = key !== name; });
+    if (name === 'receive' || name === 'files') loadFiles().catch(() => {});
+    if (name === 'notes') loadNotes().catch(() => {});
+}
+
 /* ---------------- 接收通知轮询 ---------------- */
 
 async function pollNotifications() {
@@ -1098,8 +1111,15 @@ async function pollNotifications() {
                 ? `${last.title}：${last.body}`
                 : `收到 ${events.length} 项新内容，最新：${last.title}：${last.body}`;
             toast(text, 'ok', 3600);
-            if (events.some((event) => event.kind === 'file')) await loadFiles().catch(() => {});
-            if (events.some((event) => event.kind === 'note')) await loadNotes().catch(() => {});
+            const kinds = new Set(events.map((event) => event.kind));
+            if (kinds.has('file') || kinds.has('share')) await loadFiles().catch(() => {});
+            if (kinds.has('note') || kinds.has('share')) await loadNotes().catch(() => {});
+            // 从相册等应用分享进来：自动切到对应页面，方便接着选中设备发送
+            const shareEvent = events.find((event) => event.kind === 'share');
+            if (shareEvent) {
+                if (Number(shareEvent.files) > 0) activateTab('files');
+                else if (Number(shareEvent.notes) > 0) activateTab('notes');
+            }
         }
     } catch (err) {
         // 服务还没就绪时忽略，下一轮再试
@@ -1309,19 +1329,8 @@ function bindEvents() {
         });
     });
 
-    const panels = {
-        notes: $('#panel-notes'),
-        files: $('#panel-files'),
-        receive: $('#panel-receive'),
-    };
     document.querySelectorAll('.tab').forEach((tab) => {
-        tab.addEventListener('click', () => {
-            document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('is-active', t === tab));
-            const name = tab.dataset.tab;
-            Object.keys(panels).forEach((key) => { panels[key].hidden = key !== name; });
-            if (name === 'receive' || name === 'files') loadFiles().catch(() => {});
-            if (name === 'notes') loadNotes().catch(() => {});
-        });
+        tab.addEventListener('click', () => activateTab(tab.dataset.tab));
     });
 
     $('#btn-note-image').addEventListener('click', addNoteImages);

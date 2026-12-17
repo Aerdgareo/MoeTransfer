@@ -1,4 +1,4 @@
-# MoeTransfer（V1.1.3）
+# MoeTransfer（V1.1.4）
 
 同一个 WiFi 下，设备之间互传文件、传笔记。不用登录，不需要服务器，数据不出局域网。
 手机↔电脑、手机↔手机、电脑↔电脑都可以——每台装了应用（或打开页面）的设备既是发送端也是接收端。
@@ -14,6 +14,7 @@
 - 收到文件或笔记会提醒：页面内弹提示条并自动刷新列表；安卓弹系统通知，电脑有托盘时弹托盘气泡
 - 笔记支持贴图、拖图、粘贴截图；图片可以点开放大，也可以在应用内**编辑**（画笔、橡皮、旋转翻转、撤销重做）；支持一键把所有笔记**导出成 zip**（每条一个 txt，图片在 zip 的 `images/` 里）
 - 文件可以「打开」「所在目录」「下载」；安卓端统一走系统自带的打开方式选择器
+- 安卓端支持从系统相册、文件管理器、浏览器等其他应用「分享」文件或文本到 MoeTransfer，导入后直接转发给其他设备
 - 笔记、文件都能「发送」到选中的设备，包括「笔记里的图片」
 - 全程走局域网，没有云端、没有账号、没有流量限制
 
@@ -121,6 +122,16 @@ images/截图.png
 - 电脑端在窗口最小化到托盘时，通过托盘气泡提示
 - 「接收」页带刷新图标按钮，列表不会自动更新的情况下可以手动刷新
 
+## 从其他应用分享到 MoeTransfer（安卓）
+
+在系统相册里选中照片 → 分享 → 选择 MoeTransfer（文件管理器、浏览器等应用的分享面板同理）：
+
+- 分享的图片 / 文件会导入到「文件」页的「本机的文件」，页面自动切过去并提示导入数量，选中目标设备后点发送即可
+- 只分享文本（如浏览器分享网页文字）时，会保存成一条笔记并自动切到「笔记」页
+- 应用已经开着时再次分享也能收到：不会重新启动应用，后台服务和设备选择状态都保留
+
+实现上是在 Android 清单里为入口 Activity 声明了 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`（任意 MIME 类型）的 intent-filter，并设置 `launchMode=singleTask`，由 `android_share.py` 读取启动 Intent 和 `onNewIntent` 的内容。
+
 ## 打开文件与目录
 
 文件列表每一项都有「打开」「发送」「所在目录」「下载」「删除」：
@@ -170,9 +181,9 @@ tests/                                      接口测试与双端联调测试
 产物文件名带版本号，版本从 `backend/config.py` 的 `APP_VERSION` 取（`scripts/get_version.py` 负责读）：
 
 ```
-MoeTransfer-1.1.3-windows-x64.exe
-MoeTransfer-1.1.3-linux-x64.tar.gz
-MoeTransfer-1.1.3-android-arm64-v8a.apk
+MoeTransfer-1.1.4-windows-x64.exe
+MoeTransfer-1.1.4-linux-x64.tar.gz
+MoeTransfer-1.1.4-android-arm64-v8a.apk
 ```
 
 本地打完想改名的话，跑一下 `python scripts/get_version.py` 拿到版本号再拼。安卓的 `versionName` 取自 `scripts/config/buildozer.spec` 的 `version`，发版时两处要一起改。

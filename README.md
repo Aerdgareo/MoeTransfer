@@ -84,6 +84,8 @@ MoeTransfer/
 
 数据库文件（笔记、文件记录、设置）一直在应用自己的数据目录：开发态是项目下的 `data/`，打包后 Windows 是 `%APPDATA%\MoeTransfer\data\`，安卓是应用私有目录。
 
+运行日志（`backend.log`，单文件 10MB 轮转、保留 5 份）不放在 exe 旁边：开发态在项目根 `logs/`，打包后 Windows 在 `%APPDATA%\MoeTransfer\logs\`，Linux 在 `~/.moetransfer/logs/`，macOS 在 `~/Library/Logs/MoeTransfer/`，安卓在应用私有目录的 `logs/`。
+
 ## 笔记
 
 条数没有限制，存在应用数据目录的 SQLite 数据库（`transfer.db`）里，关掉应用再开还在。**笔记不在储存目录里**，要带走请用「导出笔记（zip）」。

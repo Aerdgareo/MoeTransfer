@@ -48,8 +48,12 @@ class WindowsService(DesktopCommonService):
         return self.get_config_dir()
 
     def _packaged_log_dir(self) -> Path:
-        """打包后写 exe 同级目录（用户通常对该目录有写权限）"""
-        return Path(sys.executable).parent / 'logs'
+        """打包后日志落用户数据目录 %APPDATA%/MoeTransfer/logs，不写 exe 旁边
+
+        exe 可能放在只读目录、U 盘或桌面上，写同级目录既可能没权限，
+        也会在发布目录里多出一个显眼的 logs 文件夹。
+        """
+        return self.get_config_dir() / 'logs'
 
     def get_app_icon(self, base_path: Path) -> Path:
         """获取应用图标的统一接口"""
